@@ -1,0 +1,214 @@
+/*
+ * Genesis v2.0 Design Tokens — Modern iOS 26 Liquid Glass & Bento System
+ */
+
+:root,
+[data-theme="crimson"] {
+  --color-canvas: #000000;
+  --color-surface: #131316;
+  --color-surface-2: #1e1e24;
+  --color-surface-3: #282830;
+  --color-text: #f5f5f7;
+  --color-text-muted: #a1a1aa;
+  --color-text-subtle: #8a8a93;
+  --color-action: #d93648;
+  --color-on-action: #ffffff;
+  --color-action-text: #ff6473;
+  --color-action-soft: rgba(217, 54, 72, 0.18);
+  --color-focus: #ff6473;
+  --color-success: #32d74b;
+  --color-warning: #ffb340;
+  --color-danger: #ff5449;
+  --color-border: rgba(255, 255, 255, 0.07);
+  --card-rim: inset 0 1px 0 rgba(255, 255, 255, 0.055), 0 0 0 1px rgba(255, 255, 255, 0.03);
+  --card-shadow: none;
+  --glass-bg: rgba(26, 26, 32, 0.68);
+  --glass-header-bg: rgba(16, 16, 20, 0.82);
+  --glass-pill-active: rgba(255, 255, 255, 0.1);
+  --glass-rim: inset 0 1px 0 rgba(255, 255, 255, 0.2), inset 0 -0.5px 0 rgba(255, 255, 255, 0.06), 0 0 0 1px rgba(255, 255, 255, 0.08);
+  --glass-shadow: 0 16px 38px rgba(0, 0, 0, 0.62);
+  --heat-0: #222227;
+  --heat-1: rgba(217, 54, 72, 0.32);
+  --heat-2: rgba(217, 54, 72, 0.58);
+  --heat-3: rgba(235, 72, 90, 0.82);
+  --heat-4: #ff5869;
+  --tone-dot: rgba(255, 255, 255, 0.22);
+  --color-scrim: rgba(0, 0, 0, 0.72);
+}
+
+[data-theme="midnight"] {
+  --color-canvas: #0b0c10;
+  --color-surface: #15171e;
+  --color-surface-2: #202430;
+  --color-surface-3: #2b3040;
+  --color-text: #f3f4f8;
+  --color-text-muted: #9fa6b8;
+  --color-text-subtle: #868ea3;
+  --color-action: #5865f2;
+  --color-on-action: #ffffff;
+  --color-action-text: #8b95ff;
+  --color-action-soft: rgba(88, 101, 242, 0.2);
+  --color-focus: #8b95ff;
+  --color-success: #34d399;
+  --color-warning: #fbbf24;
+  --color-danger: #f87171;
+  --color-border: rgba(255, 255, 255, 0.08);
+  --card-rim: inset 0 1px 0 rgba(255, 255, 255, 0.06), 0 0 0 1px rgba(255, 255, 255, 0.035);
+  --card-shadow: none;
+  --glass-bg: rgba(25, 28, 40, 0.7);
+  --glass-header-bg: rgba(15, 17, 24, 0.84);
+  --glass-pill-active: rgba(255, 255, 255, 0.1);
+  --glass-rim: inset 0 1px 0 rgba(255, 255, 255, 0.2), 0 0 0 1px rgba(255, 255, 255, 0.08);
+  --glass-shadow: 0 16px 38px rgba(0, 0, 0, 0.58);
+  --heat-0: #212532;
+  --heat-1: rgba(88, 101, 242, 0.34);
+  --heat-2: rgba(88, 101, 242, 0.58);
+  --heat-3: rgba(114, 126, 252, 0.84);
+  --heat-4: #8b95ff;
+  --tone-dot: rgba(243, 244, 248, 0.22);
+  --color-scrim: rgba(6, 7, 11, 0.74);
+}
+
+[data-theme="tide"] {
+  --color-canvas: #061012;
+  --color-surface: #101d20;
+  --color-surface-2: #182b30;
+  --color-surface-3: #213940;
+  --color-text: #ecf5f4;
+  --color-text-muted: #98b0ae;
+  --color-text-subtle: #7f9997;
+  --color-action: #2dd4bf;
+  --color-on-action: #04221e;
+  --color-action-text: #4eeadf;
+  --color-action-soft: rgba(45, 212, 191, 0.18);
+  --color-focus: #4eeadf;
+  --color-success: #34d399;
+  --color-warning: #fbbf24;
+  --color-danger: #fb7185;
+  --color-border: rgba(255, 255, 255, 0.08);
+  --card-rim: inset 0 1px 0 rgba(255, 255, 255, 0.06), 0 0 0 1px rgba(255, 255, 255, 0.035);
+  --card-shadow: none;
+  --glass-bg: rgba(18, 35, 39, 0.72);
+  --glass-header-bg: rgba(10, 22, 25, 0.84);
+  --glass-pill-active: rgba(255, 255, 255, 0.1);
+  --glass-rim: inset 0 1px 0 rgba(255, 255, 255, 0.2), 0 0 0 1px rgba(255, 255, 255, 0.08);
+  --glass-shadow: 0 16px 38px rgba(0, 0, 0, 0.6);
+  --heat-0: #182b30;
+  --heat-1: rgba(45, 212, 191, 0.3);
+  --heat-2: rgba(45, 212, 191, 0.55);
+  --heat-3: rgba(45, 212, 191, 0.82);
+  --heat-4: #4eeadf;
+  --tone-dot: rgba(236, 245, 244, 0.22);
+  --color-scrim: rgba(4, 12, 14, 0.76);
+}
+
+[data-theme="daylight"] {
+  --color-canvas: #f2f2f7;
+  --color-surface: #ffffff;
+  --color-surface-2: #e8e8f0;
+  --color-surface-3: #dcdce7;
+  --color-text: #141417;
+  --color-text-muted: #575761;
+  --color-text-subtle: #6c6c78;
+  --color-action: #c92639;
+  --color-on-action: #ffffff;
+  --color-action-text: #be2234;
+  --color-action-soft: rgba(201, 38, 57, 0.12);
+  --color-focus: #c92639;
+  --color-success: #1b8036;
+  --color-warning: #a35a00;
+  --color-danger: #c0262d;
+  --color-border: rgba(20, 20, 23, 0.08);
+  --card-rim: 0 0 0 1px rgba(20, 20, 23, 0.045);
+  --card-shadow: 0 4px 18px rgba(20, 20, 30, 0.05);
+  --glass-bg: rgba(255, 255, 255, 0.74);
+  --glass-header-bg: rgba(246, 246, 250, 0.85);
+  --glass-pill-active: rgba(20, 20, 23, 0.07);
+  --glass-rim: inset 0 1px 0 rgba(255, 255, 255, 0.9), 0 0 0 1px rgba(20, 20, 23, 0.09);
+  --glass-shadow: 0 12px 32px rgba(20, 20, 35, 0.14);
+  --heat-0: #e5e5ed;
+  --heat-1: rgba(201, 38, 57, 0.25);
+  --heat-2: rgba(201, 38, 57, 0.5);
+  --heat-3: rgba(201, 38, 57, 0.76);
+  --heat-4: #c92639;
+  --tone-dot: rgba(20, 20, 23, 0.18);
+  --color-scrim: rgba(20, 20, 28, 0.45);
+}
+
+[data-theme="newsprint"] {
+  --color-canvas: #efe8d8;
+  --color-surface: #faf5e8;
+  --color-surface-2: #e7dec9;
+  --color-surface-3: #d9ceb4;
+  --color-text: #231f1a;
+  --color-text-muted: #595044;
+  --color-text-subtle: #6c6254;
+  --color-action: #2b4c7e;
+  --color-on-action: #fcf9f2;
+  --color-action-text: #2b4c7e;
+  --color-action-soft: rgba(43, 76, 126, 0.13);
+  --color-focus: #2b4c7e;
+  --color-success: #216e39;
+  --color-warning: #945100;
+  --color-danger: #b3261e;
+  --color-border: rgba(35, 31, 26, 0.09);
+  --card-rim: 0 0 0 1px rgba(35, 31, 26, 0.06);
+  --card-shadow: 0 4px 16px rgba(45, 35, 20, 0.05);
+  --glass-bg: rgba(250, 245, 232, 0.78);
+  --glass-header-bg: rgba(242, 235, 220, 0.88);
+  --glass-pill-active: rgba(35, 31, 26, 0.08);
+  --glass-rim: inset 0 1px 0 rgba(255, 252, 244, 0.85), 0 0 0 1px rgba(35, 31, 26, 0.11);
+  --glass-shadow: 0 12px 30px rgba(45, 35, 20, 0.16);
+  --heat-0: #e2d8c1;
+  --heat-1: rgba(43, 76, 126, 0.25);
+  --heat-2: rgba(43, 76, 126, 0.5);
+  --heat-3: rgba(43, 76, 126, 0.76);
+  --heat-4: #2b4c7e;
+  --tone-dot: rgba(35, 31, 26, 0.18);
+  --color-scrim: rgba(35, 28, 18, 0.48);
+}
+
+:root {
+  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "Segoe UI", system-ui, sans-serif;
+  --font-mono: ui-monospace, "SF Mono", "Cascadia Mono", Consolas, monospace;
+
+  --type-hero-size: 30px;
+  --type-stat-size: 28px;
+  --type-h2-size: 19px;
+  --type-card-title: 17px;
+  --type-body-size: 14px;
+  --type-label-size: 13px;
+  --type-caption-size: 11.5px;
+
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-8: 32px;
+  --space-12: 48px;
+
+  --radius-cell: 3.5px;
+  --radius-badge: 7px;
+  --radius-cover: 12px;
+  --radius-button: 14px;
+  --radius-control: 12px;
+  --radius-bento: 24px;
+  --radius-sheet: 28px;
+  --radius-pill: 9999px;
+
+  --control-sm: 34px;
+  --control-md: 40px;
+  --control-lg: 44px;
+
+  --motion-small: 180ms;
+  --motion-medium: 260ms;
+  --ease-standard: cubic-bezier(0.2, 0, 0, 1);
+
+  --ui-focus-ring: var(--color-focus);
+  --ui-switch-on: var(--color-action);
+  --ui-switch-off: var(--color-surface-3);
+  --ui-seg-track: var(--color-surface-2);
+  --ui-seg-indicator: var(--color-surface-3);
+}

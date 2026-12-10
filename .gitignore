@@ -1,0 +1,27 @@
+# Xcode / SwiftPM / Builds
+.build/
+.swiftpm/
+DerivedData/
+build/
+*.xcodeproj/
+*.xcworkspace/
+*.ipa
+*.xcarchive
+xcuserdata/
+*.moved-aside
+*.hmap
+
+# Personal Manga Backups & Local Databases
+*.tmb
+*.eclipsebk
+*.tachibk
+*.proto.gz
+*.genesisbk
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+*.db
+
+# OS / Editor
+.DS_Store
+Thumbs.db

@@ -1,0 +1,191 @@
+import Foundation
+import GRDB
+import Testing
+import ZIPFoundation
+@testable import GenesisCore
+
+@Suite("GenesisCore Phase 0 Tests")
+struct GenesisCoreTests {
+    @Test("GRDB schema migration, demo seeding, categories, and progress update")
+    func testDatabaseLifecycle() throws {
+        let db = try DatabaseManager.inMemory()
+        try db.seedDemoDataIfEmpty()
+
+        let library = try db.fetchLibrary()
+        #expect(library.count == 5)
+
+        let created = try db.createCategory(name: "Seinen")
+        let categories = try db.fetchCategories()
+        #expect(categories.contains(where: { $0.id == created.id && $0.name == "Seinen" }))
+
+        try db.updateProgress(mangaId: "ashen-crown", chapterNumber: 48, page: 20, totalPages: 24, bookmarked: true)
+        let updated = try db.fetchLibrary().first(where: { $0.id == "ashen-crown" })
+        #expect(updated?.currentPage == 20)
+
+        try db.deleteCategory(id: created.id)
+        let remaining = try db.fetchCategories()
+        #expect(!remaining.contains(where: { $0.id == created.id }))
+    }
+
+    @Test("Tachiyomi 64-bit source ID hash is deterministic and non-negative")
+    func testTachiyomiHash() {
+        let id1 = TachiyomiSourceHash.computeID(name: "MangaDex", language: "en", versionId: 1)
+        let id2 = TachiyomiSourceHash.computeID(name: "mangadex", language: "EN", versionId: 1)
+        #expect(id1 == id2)
+        #expect(id1 >= 0)
+    }
+
+    @Test("Tachimanga .tmb nested ZIP + SQLite import")
+    func testTachimangaImport() throws {
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("test-tmb-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmp) }
+
+        // 1. Build synthetic tachimanga.db
+        let tmbDBURL = tmp.appendingPathComponent("tachimanga.db")
+        let extDB = try DatabaseQueue(path: tmbDBURL.path)
+        try extDB.write { db in
+            try db.execute(sql: """
+                CREATE TABLE Source (id BIGINT NOT NULL, name VARCHAR(128) NOT NULL, lang VARCHAR(32) NOT NULL, is_nsfw BOOLEAN DEFAULT 0 NOT NULL);
+                CREATE TABLE Category (id INTEGER PRIMARY KEY AUTOINCREMENT, name VARCHAR(64) NOT NULL, "order" INT DEFAULT 0 NOT NULL);
+                CREATE TABLE Manga (id INTEGER PRIMARY KEY AUTOINCREMENT, url VARCHAR(2048) NOT NULL, title VARCHAR(512) NOT NULL, author VARCHAR(512), artist VARCHAR(512), description TEXT, genre TEXT, status INT DEFAULT 0 NOT NULL, thumbnail_url VARCHAR(2048), in_library BOOLEAN DEFAULT 0 NOT NULL, in_library_at BIGINT DEFAULT 0 NOT NULL, source BIGINT NOT NULL, real_url VARCHAR(2048));
+                CREATE TABLE CategoryManga (id INTEGER PRIMARY KEY AUTOINCREMENT, category INT NOT NULL, manga INT NOT NULL);
+                CREATE TABLE Chapter (id INTEGER PRIMARY KEY AUTOINCREMENT, url VARCHAR(2048) NOT NULL, name VARCHAR(512) NOT NULL, date_upload BIGINT DEFAULT 0 NOT NULL, chapter_number SINGLE DEFAULT -1.0 NOT NULL, scanlator VARCHAR(128), read BOOLEAN DEFAULT 0 NOT NULL, bookmark BOOLEAN DEFAULT 0 NOT NULL, last_page_read INT DEFAULT 0 NOT NULL, last_read_at BIGINT DEFAULT 0 NOT NULL, source_order INT NOT NULL, page_count INT DEFAULT 24 NOT NULL, manga INT NOT NULL);
+                CREATE TABLE History (id INTEGER PRIMARY KEY AUTOINCREMENT, is_delete BOOLEAN DEFAULT 0 NOT NULL, manga_id INTEGER NOT NULL, read_duration INT DEFAULT 0 NOT NULL);
+                CREATE TABLE Stats (id INTEGER PRIMARY KEY AUTOINCREMENT, is_delete BOOLEAN DEFAULT 0 NOT NULL, day INTEGER NOT NULL, manga_id INTEGER NOT NULL, read_duration INT NOT NULL);
+            """)
+            try db.execute(sql: "INSERT INTO Source (id, name, lang, is_nsfw) VALUES (101, 'DemoDex', 'en', 0)")
+            try db.execute(sql: "INSERT INTO Category (id, name, \"order\") VALUES (1, 'Favorites', 0)")
+            try db.execute(sql: "INSERT INTO Manga (id, url, title, author, genre, status, in_library, in_library_at, source, real_url) VALUES (10, '/manga/star-blade', 'Star Blade', 'K. Sato', 'Action, Fantasy', 1, 1, 1796800000, 101, 'https://example.org/star-blade')")
+            try db.execute(sql: "INSERT INTO CategoryManga (category, manga) VALUES (1, 10)")
+            try db.execute(sql: "INSERT INTO Chapter (url, name, chapter_number, scanlator, read, bookmark, last_page_read, last_read_at, source_order, page_count, manga) VALUES ('/ch/1', 'Ch. 1', 1.0, 'CinderScans', 1, 0, 23, 1796810000, 0, 24, 10)")
+            try db.execute(sql: "INSERT INTO Chapter (url, name, chapter_number, scanlator, read, bookmark, last_page_read, last_read_at, source_order, page_count, manga) VALUES ('/ch/2', 'Ch. 2', 2.0, 'CinderScans', 0, 1, 11, 1796820000, 1, 24, 10)")
+            try db.execute(sql: "INSERT INTO History (is_delete, manga_id, read_duration) VALUES (0, 10, 1800)")
+            try db.execute(sql: "INSERT INTO Stats (is_delete, day, manga_id, read_duration) VALUES (0, 20261209, 10, 1200)")
+        }
+
+        // 2. Pack contents.zip -> sample.tmb
+        let contentsZipURL = tmp.appendingPathComponent("contents.zip")
+        do {
+            let inner = try Archive(url: contentsZipURL, accessMode: .create)
+            try inner.addEntry(with: "tachimanga.db", relativeTo: tmp)
+        }
+        let tmbURL = tmp.appendingPathComponent("sample.tmb")
+        do {
+            let outer = try Archive(url: tmbURL, accessMode: .create)
+            try outer.addEntry(with: "contents.zip", relativeTo: tmp)
+        }
+
+        let importer = BackupImportService()
+        let bundle = try importer.parse(url: tmbURL)
+        #expect(bundle.format == .tachimanga)
+        #expect(bundle.entries.count == 1)
+        #expect(bundle.entries[0].manga.title == "Star Blade")
+        #expect(bundle.entries[0].chapters.count == 2)
+        #expect(bundle.sessions.count == 1)
+
+        let targetDB = try DatabaseManager.inMemory()
+        let preview = try importer.previewImport(bundle: bundle, against: targetDB)
+        #expect(preview.newTitleCount == 1)
+        #expect(preview.conflicts.isEmpty)
+
+        let report = try importer.applyImport(bundle: bundle, to: targetDB)
+        #expect(report.titlesAdded == 1)
+        #expect(report.chaptersImported == 2)
+        #expect(report.sessionsImported == 1)
+    }
+
+    @Test("Eclipse .eclipsebk ZIP + JSON import with conflict detection and Smart Merge")
+    func testEclipseImportAndConflictMerge() throws {
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("test-ec-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmp) }
+
+        let snapshotJSON = """
+        {
+          "version": 1,
+          "titles": [
+            {
+              "id": "ec-1",
+              "title": "Ashen Crown",
+              "author": "K. Morikawa",
+              "sourceId": "src-mangadex",
+              "remoteUrl": "https://mangadex.org/title/ashen-crown",
+              "genres": ["Dark Fantasy", "Action"],
+              "totalChapters": 54,
+              "mature": false,
+              "publishStatus": "Ongoing"
+            },
+            {
+              "id": "ec-2",
+              "title": "Glass Observatory",
+              "author": "M. Lin",
+              "sourceId": "src-harbor",
+              "genres": ["Mystery"],
+              "totalChapters": 18,
+              "mature": false,
+              "publishStatus": "Ongoing"
+            }
+          ],
+          "chapters": [
+            { "id": "ch-g-1", "titleId": "ec-2", "number": 1, "title": "Ch. 1", "pageCount": 22 }
+          ],
+          "categories": [
+            { "id": "c-1", "name": "Favorites" }
+          ],
+          "libraryEntries": [
+            { "titleId": "ec-1", "categoryIds": ["c-1"] },
+            { "titleId": "ec-2", "categoryIds": ["c-1"] }
+          ],
+          "progress": [
+            { "titleId": "ec-1", "currentPage": 5, "currentChapter": 41, "completedChapters": 40, "totalReadingMinutes": 900 }
+          ]
+        }
+        """
+
+        let activityJSON = """
+        [
+          { "titleId": "ec-2", "date": "2026-12-08T19:00:00.000Z", "pagesRead": 22, "chaptersCompleted": 1, "minutesRead": 14 }
+        ]
+        """
+
+        let manifestJSON = """
+        { "format": "eclipse", "version": 1 }
+        """
+
+        try manifestJSON.data(using: .utf8)!.write(to: tmp.appendingPathComponent("manifest.json"))
+        try snapshotJSON.data(using: .utf8)!.write(to: tmp.appendingPathComponent("snapshot.json"))
+        try activityJSON.data(using: .utf8)!.write(to: tmp.appendingPathComponent("activity-archive.json"))
+
+        let ecURL = tmp.appendingPathComponent("sample.eclipsebk")
+        do {
+            let archive = try Archive(url: ecURL, accessMode: .create)
+            try archive.addEntry(with: "manifest.json", relativeTo: tmp)
+            try archive.addEntry(with: "snapshot.json", relativeTo: tmp)
+            try archive.addEntry(with: "activity-archive.json", relativeTo: tmp)
+        }
+
+        let targetDB = try DatabaseManager.inMemory()
+        try targetDB.seedDemoDataIfEmpty() // Ashen Crown is locally at Ch. 48 (47 read)
+
+        let importer = BackupImportService()
+        let bundle = try importer.parse(url: ecURL)
+        #expect(bundle.format == .eclipse)
+        #expect(bundle.entries.count == 2)
+        #expect(bundle.sessions.count == 1)
+
+        let preview = try importer.previewImport(bundle: bundle, against: targetDB)
+        #expect(preview.newTitleCount == 1) // Glass Observatory
+        #expect(preview.mergedTitleCount == 1) // Ashen Crown
+        #expect(preview.conflicts.count == 1) // Local Ch. 48 vs Backup Ch. 41
+
+        let report = try importer.applyImport(bundle: bundle, strategy: .smartMerge, to: targetDB)
+        #expect(report.titlesAdded == 1)
+        #expect(report.titlesUpdated == 1)
+
+        let lib = try targetDB.fetchLibrary()
+        let ashen = lib.first(where: { $0.title == "Ashen Crown" })
+        #expect(ashen?.readChapters == 47) // Smart Merge kept furthest local progress!
+        #expect(lib.contains(where: { $0.title == "Glass Observatory" }))
+    }
+}

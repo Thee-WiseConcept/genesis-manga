@@ -1,0 +1,55 @@
+name: Build Unsigned Genesis IPA
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build-ios:
+    name: Test Core & Build Unsigned IPA
+    runs-on: macos-15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Run GenesisCore unit tests
+        run: |
+          cd Packages/GenesisCore
+          swift test
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        run: xcodegen generate
+
+      - name: Build unsigned Release iOS app
+        run: |
+          xcodebuild \
+            -project Genesis.xcodeproj \
+            -scheme Genesis \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build/DerivedData \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGNING_ALLOWED=NO \
+            AD_HOC_CODE_SIGNING_ALLOWED=YES \
+            clean build
+
+      - name: Package Genesis-unsigned.ipa
+        run: |
+          mkdir -p build/Payload
+          cp -R build/DerivedData/Build/Products/Release-iphoneos/Genesis.app build/Payload/
+          (cd build && zip -qry Genesis-unsigned.ipa Payload)
+
+      - name: Upload Genesis-unsigned.ipa artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Genesis-unsigned-ipa
+          path: build/Genesis-unsigned.ipa
+          retention-days: 30

@@ -1,0 +1,358 @@
+import Foundation
+import GenesisCore
+import Observation
+import SwiftUI
+
+public enum RootTab: String, CaseIterable, Identifiable {
+    case home
+    case library
+    case browse
+    case history
+    case settings
+
+    public var id: String { rawValue }
+}
+
+@Observable
+@MainActor
+public final class AppStore {
+    public let db: DatabaseManager
+    public let importer = BackupImportService()
+    public let archiveReader = LocalArchiveReader()
+
+    // Navigation & Sheets
+    public var activeTab: RootTab = .home
+    public var browseSubTab: String = "search" // "search" | "sources"
+    public var detailManga: MangaRecord?
+    public var readerManga: MangaRecord?
+    public var safariItem: WebURLItem?
+    public var peekedNSFWIds: Set<String> = []
+
+    // Persisted Preferences
+    public var theme: GenesisThemeID {
+        didSet { UserDefaults.standard.set(theme.rawValue, forKey: "genesis.theme") }
+    }
+    public var nsfwMode: NSFWMode {
+        didSet { UserDefaults.standard.set(nsfwMode.rawValue, forKey: "genesis.nsfwMode") }
+    }
+    public var autoBestScanlation: Bool {
+        didSet { UserDefaults.standard.set(autoBestScanlation, forKey: "genesis.autoBestScanlation") }
+    }
+    public var incognito: Bool = false
+
+    // Default Reader Settings
+    public var readerMode: ReadingMode {
+        didSet { UserDefaults.standard.set(readerMode.rawValue, forKey: "genesis.readerMode") }
+    }
+    public var readerRotation: ReaderRotation {
+        didSet { UserDefaults.standard.set(readerRotation.rawValue, forKey: "genesis.readerRotation") }
+    }
+    public var readerTapZones: Bool {
+        didSet { UserDefaults.standard.set(readerTapZones, forKey: "genesis.readerTapZones") }
+    }
+    public var readerBg: ReaderBackground {
+        didSet { UserDefaults.standard.set(readerBg.rawValue, forKey: "genesis.readerBg") }
+    }
+    public var readerSidePadPercent: Double {
+        didSet { UserDefaults.standard.set(readerSidePadPercent, forKey: "genesis.readerSidePad") }
+    }
+    public var readerCropBorders: Bool = false
+    public var readerAutoScroll: Bool = false
+
+    // Data Snapshot
+    public var allManga: [MangaRecord] = []
+    public var categories: [CategoryRecord] = []
+    public var categoryLinks: [CategoryMangaRecord] = []
+    public var sources: [SourceConfigRecord] = []
+    public var sessions: [ReadingSessionRecord] = []
+
+    // Import Staging
+    public var pendingBundle: ImportBundle?
+    public var pendingPreview: ImportPreview?
+    public var toastMessage: String?
+
+    public var palette: GenesisPalette { theme.palette }
+
+    public var visibleManga: [MangaRecord] {
+        nsfwMode == .hide ? allManga.filter { !$0.isNSFW } : allManga
+    }
+
+    public var libraryManga: [MangaRecord] {
+        visibleManga.filter(\.inLibrary)
+    }
+
+    public var nowReadingManga: MangaRecord? {
+        libraryManga.sorted { ($0.lastReadAt ?? .distantPast) > ($1.lastReadAt ?? .distantPast) }.first
+    }
+
+    public var mainSource: SourceConfigRecord? {
+        sources.first(where: \.isMain) ?? sources.first(where: \.isInstalled)
+    }
+
+    public init() {
+        let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        let dbURL = docs.appendingPathComponent("genesis.sqlite")
+        do {
+            let manager = try DatabaseManager(path: dbURL.path)
+            try manager.seedDemoDataIfEmpty()
+            self.db = manager
+        } catch {
+            // Fallback to in-memory database if disk path fails unexpectedly
+            self.db = try! DatabaseManager.inMemory()
+            try? self.db.seedDemoDataIfEmpty()
+        }
+
+        self.theme = GenesisThemeID(rawValue: UserDefaults.standard.string(forKey: "genesis.theme") ?? "") ?? .crimson
+        self.nsfwMode = NSFWMode(rawValue: UserDefaults.standard.string(forKey: "genesis.nsfwMode") ?? "") ?? .blur
+        if UserDefaults.standard.object(forKey: "genesis.autoBestScanlation") != nil {
+            self.autoBestScanlation = UserDefaults.standard.bool(forKey: "genesis.autoBestScanlation")
+        } else {
+            self.autoBestScanlation = true
+        }
+        self.readerMode = ReadingMode(rawValue: UserDefaults.standard.string(forKey: "genesis.readerMode") ?? "") ?? .pagedRTL
+        self.readerRotation = ReaderRotation(rawValue: UserDefaults.standard.string(forKey: "genesis.readerRotation") ?? "") ?? .followDevice
+        if UserDefaults.standard.object(forKey: "genesis.readerTapZones") != nil {
+            self.readerTapZones = UserDefaults.standard.bool(forKey: "genesis.readerTapZones")
+        } else {
+            self.readerTapZones = true
+        }
+        self.readerBg = ReaderBackground(rawValue: UserDefaults.standard.string(forKey: "genesis.readerBg") ?? "") ?? .black
+        self.readerSidePadPercent = UserDefaults.standard.double(forKey: "genesis.readerSidePad")
+
+        loadAll()
+    }
+
+    public func loadAll() {
+        do {
+            allManga = try db.fetchAllManga()
+            categories = try db.fetchCategories()
+            categoryLinks = try db.fetchCategoryLinks()
+            sources = try db.fetchSources()
+            sessions = try db.fetchSessions()
+
+            if let cur = detailManga, let refreshed = allManga.first(where: { $0.id == cur.id }) {
+                detailManga = refreshed
+            }
+            if let rCur = readerManga, let refreshed = allManga.first(where: { $0.id == rCur.id }) {
+                readerManga = refreshed
+            }
+        } catch {
+            showToast("Database error: \(error.localizedDescription)")
+        }
+    }
+
+    public func isBlurred(_ manga: MangaRecord) -> Bool {
+        manga.isNSFW && nsfwMode == .blur && !peekedNSFWIds.contains(manga.id)
+    }
+
+    public func togglePeek(_ mangaId: String) {
+        if peekedNSFWIds.contains(mangaId) {
+            peekedNSFWIds.remove(mangaId)
+        } else {
+            peekedNSFWIds.insert(mangaId)
+        }
+    }
+
+    public func categories(for mangaId: String) -> [String] {
+        let catIds = Set(categoryLinks.filter { $0.mangaId == mangaId }.map(\.categoryId))
+        return categories.filter { catIds.contains($0.id) }.map(\.name)
+    }
+
+    public func chapters(for mangaId: String) -> [ChapterRecord] {
+        (try? db.fetchChapters(mangaId: mangaId)) ?? []
+    }
+
+    public func openReader(for manga: MangaRecord, chapterNumber: Double? = nil) {
+        var target = manga
+        if let ch = chapterNumber {
+            target.currentChapterNumber = ch
+            target.currentPage = 1
+        }
+        readerManga = target
+    }
+
+    public func saveReaderProgress(mangaId: String, chapterNumber: Double, page: Int, totalPages: Int, bookmarked: Bool? = nil) {
+        do {
+            try db.updateProgress(mangaId: mangaId, chapterNumber: chapterNumber, page: page, totalPages: totalPages, bookmarked: bookmarked)
+            if !incognito {
+                try db.recordReadingSession(mangaId: mangaId, activeSeconds: 12, pagesRead: 1, chaptersCompleted: page >= totalPages ? 1 : 0)
+            }
+            loadAll()
+        } catch {
+            showToast("Failed to save progress.")
+        }
+    }
+
+    public func createCategory(name: String) {
+        let clean = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty else { return }
+        do {
+            try db.createCategory(name: clean)
+            loadAll()
+            showToast("Created category \"\(clean)\"")
+        } catch {
+            showToast("Could not create category.")
+        }
+    }
+
+    public func deleteCategory(id: String) {
+        do {
+            try db.deleteCategory(id: id)
+            loadAll()
+        } catch {
+            showToast("Could not delete category.")
+        }
+    }
+
+    public func toggleInLibrary(_ manga: MangaRecord) {
+        do {
+            try db.setMangaInLibrary(id: manga.id, inLibrary: !manga.inLibrary)
+            loadAll()
+            showToast(manga.inLibrary ? "Removed from Library" : "Added to Library")
+        } catch {
+            showToast("Library update failed.")
+        }
+    }
+
+    public func pinMainSource(_ id: String) {
+        do {
+            try db.pinMainSource(id: id)
+            loadAll()
+            if let name = sources.first(where: { $0.id == id })?.name {
+                showToast("Pinned \(name) as Main source")
+            }
+        } catch {
+            showToast("Could not update main source.")
+        }
+    }
+
+    public func removeSource(_ id: String) {
+        do {
+            try db.setSourceInstalled(id: id, installed: false)
+            loadAll()
+            showToast("Removed source")
+        } catch {
+            showToast("Could not remove source.")
+        }
+    }
+
+    public func openWebsite(_ urlString: String) {
+        let normalized = urlString.hasPrefix("http") ? urlString : "https://\(urlString)"
+        guard let url = URL(string: normalized) else { return }
+        safariItem = WebURLItem(url: url)
+    }
+
+    // MARK: - Backup & Local Archive Imports
+
+    public func handleIncomingFileURL(_ url: URL) {
+        let ext = url.pathExtension.lowercased()
+        if ext == "cbz" || ext == "zip" {
+            importLocalCBZ(from: url)
+        } else {
+            stageBackupImport(from: url)
+        }
+    }
+
+    public func stageBackupImport(from url: URL) {
+        let secured = url.startAccessingSecurityScopedResource()
+        defer { if secured { url.stopAccessingSecurityScopedResource() } }
+
+        do {
+            let bundle = try importer.parse(url: url)
+            let preview = try importer.previewImport(bundle: bundle, against: db)
+            pendingBundle = bundle
+            pendingPreview = preview
+        } catch {
+            showToast("Import error: \(error.localizedDescription)")
+        }
+    }
+
+    public func applyPendingImport(strategy: MergeStrategy, resolutions: [String: ConflictChoice]) {
+        guard let bundle = pendingBundle else { return }
+        do {
+            let report = try importer.applyImport(bundle: bundle, strategy: strategy, resolutions: resolutions, to: db)
+            pendingBundle = nil
+            pendingPreview = nil
+            loadAll()
+            showToast("Imported \(report.titlesAdded) new, \(report.titlesUpdated) merged, \(report.sessionsImported) sessions.")
+        } catch {
+            showToast("Apply failed: \(error.localizedDescription)")
+        }
+    }
+
+    public func importLocalCBZ(from url: URL) {
+        let secured = url.startAccessingSecurityScopedResource()
+        defer { if secured { url.stopAccessingSecurityScopedResource() } }
+
+        do {
+            let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+            let localURL = try archiveReader.copyToLocalLibrary(sourceURL: url, documentsDirectory: docs)
+            let images = try archiveReader.sortedImageEntries(in: localURL)
+            guard !images.isEmpty else {
+                showToast("No readable images found in archive.")
+                return
+            }
+
+            let title = localURL.deletingPathExtension().lastPathComponent
+            let mangaId = "local-\(UUID().uuidString.prefix(8))"
+            let record = MangaRecord(
+                id: mangaId,
+                sourceId: "local-cbz",
+                sourceName: "Local Manga",
+                url: localURL.lastPathComponent,
+                title: title,
+                author: "Local Archive",
+                synopsis: "Imported offline CBZ archive stored in Documents/LocalManga.",
+                status: "Completed",
+                coverAssetKey: "skyforge",
+                isNSFW: false,
+                inLibrary: true,
+                totalChapters: 1,
+                readChapters: 0,
+                currentChapterNumber: 1,
+                currentPage: 1,
+                totalPages: images.count,
+                localArchivePath: localURL.path
+            )
+            let chapter = ChapterRecord(
+                id: "\(mangaId)-ch-1",
+                mangaId: mangaId,
+                url: localURL.lastPathComponent,
+                name: "Archive Chapter 1",
+                chapterNumber: 1,
+                scanlator: "Local CBZ",
+                pageCount: images.count
+            )
+            try db.upsertManga(record, chapters: [chapter], categoryIds: ["cat-reading"])
+            loadAll()
+            showToast("Imported \"\(title)\" (\(images.count) pages)")
+        } catch {
+            showToast("CBZ import failed: \(error.localizedDescription)")
+        }
+    }
+
+    public func clearAllDataAndReseed(seedDemo: Bool) {
+        do {
+            try db.clearAllData()
+            if seedDemo {
+                try db.seedDemoDataIfEmpty()
+                showToast("Demo library restored")
+            } else {
+                showToast("Library cleared")
+            }
+            loadAll()
+        } catch {
+            showToast("Reset failed: \(error.localizedDescription)")
+        }
+    }
+
+    public func showToast(_ message: String) {
+        toastMessage = message
+        Task {
+            try? await Task.sleep(for: .seconds(2.8))
+            if self.toastMessage == message {
+                self.toastMessage = nil
+            }
+        }
+    }
+}

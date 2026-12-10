@@ -1,0 +1,81 @@
+import GenesisCore
+import SwiftUI
+
+public struct CoverView: View {
+    public let manga: MangaRecord
+    public let blurred: Bool
+    public var cornerRadius: CGFloat = GenesisRadius.cover
+
+    public init(manga: MangaRecord, blurred: Bool, cornerRadius: CGFloat = GenesisRadius.cover) {
+        self.manga = manga
+        self.blurred = blurred
+        self.cornerRadius = cornerRadius
+    }
+
+    public var body: some View {
+        ZStack {
+            fallbackArt
+
+            if !manga.coverUrl.isEmpty, let url = URL(string: manga.coverUrl) {
+                AsyncImage(url: url) { phase in
+                    if case .success(let image) = phase {
+                        image
+                            .resizable()
+                            .scaledToFill()
+                    }
+                }
+            }
+        }
+        .blur(radius: blurred ? 16 : 0)
+        .scaleEffect(blurred ? 1.12 : 1.0)
+        .overlay {
+            if blurred {
+                ZStack {
+                    Color.black.opacity(0.35)
+                    Text("18+")
+                        .font(.caption2.weight(.bold))
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(Color(hex: "#D93648"))
+                        .foregroundStyle(.white)
+                        .clipShape(Capsule())
+                }
+            }
+        }
+        .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                .strokeBorder(Color.white.opacity(0.08), lineWidth: 1)
+        )
+    }
+
+    private var fallbackArt: some View {
+        let colors = gradientColors(for: manga.coverAssetKey.isEmpty ? manga.title : manga.coverAssetKey)
+        return ZStack(alignment: .bottomLeading) {
+            LinearGradient(colors: colors, startPoint: .topLeading, endPoint: .bottomTrailing)
+            Circle()
+                .fill(Color.white.opacity(0.12))
+                .frame(width: 72, height: 72)
+                .offset(x: 24, y: -36)
+            VStack(alignment: .leading, spacing: 2) {
+                Spacer()
+                Text(manga.title.prefix(2).uppercased())
+                    .font(.system(size: 18, weight: .black, design: .rounded))
+                    .foregroundStyle(Color.white.opacity(0.88))
+            }
+            .padding(8)
+        }
+    }
+
+    private func gradientColors(for key: String) -> [Color] {
+        switch key {
+        case "ashen-crown": [Color(hex: "#8A1824"), Color(hex: "#151018")]
+        case "tidebound": [Color(hex: "#1E5B63"), Color(hex: "#0A2026")]
+        case "neon-ronin": [Color(hex: "#451554"), Color(hex: "#0B1D2C")]
+        case "moonlit-cafe": [Color(hex: "#1E3068"), Color(hex: "#121524")]
+        case "spring-letter": [Color(hex: "#B55D76"), Color(hex: "#30243C")]
+        case "skyforge": [Color(hex: "#D46A28"), Color(hex: "#2D140E")]
+        default: [Color(hex: "#3B4268"), Color(hex: "#14161F")]
+        }
+    }
+}

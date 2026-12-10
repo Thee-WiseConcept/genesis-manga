@@ -1,0 +1,524 @@
+import Foundation
+import GRDB
+
+public final class DatabaseManager: Sendable {
+    public let dbQueue: DatabaseQueue
+
+    public init(path: String) throws {
+        var config = Configuration()
+        config.foreignKeysEnabled = true
+        self.dbQueue = try DatabaseQueue(path: path, configuration: config)
+        try migrate()
+    }
+
+    public static func inMemory() throws -> DatabaseManager {
+        try DatabaseManager(path: ":memory:")
+    }
+
+    private func migrate() throws {
+        var migrator = DatabaseMigrator()
+        migrator.registerMigration("v1_initial") { db in
+            try db.create(table: "manga") { t in
+                t.primaryKey("id", .text)
+                t.column("sourceId", .text).notNull()
+                t.column("sourceName", .text).notNull()
+                t.column("url", .text).notNull()
+                t.column("siteUrl", .text).notNull().defaults(to: "")
+                t.column("title", .text).notNull()
+                t.column("author", .text).notNull().defaults(to: "Unknown")
+                t.column("synopsis", .text).notNull().defaults(to: "")
+                t.column("genresCSV", .text).notNull().defaults(to: "")
+                t.column("themesCSV", .text).notNull().defaults(to: "")
+                t.column("status", .text).notNull().defaults(to: "Ongoing")
+                t.column("coverUrl", .text).notNull().defaults(to: "")
+                t.column("coverAssetKey", .text).notNull().defaults(to: "")
+                t.column("isNSFW", .boolean).notNull().defaults(to: false)
+                t.column("inLibrary", .boolean).notNull().defaults(to: true)
+                t.column("dateAdded", .datetime).notNull()
+                t.column("lastReadAt", .datetime)
+                t.column("preferredScanlator", .text).notNull().defaults(to: "Auto")
+                t.column("readingModeOverride", .text)
+                t.column("totalChapters", .integer).notNull().defaults(to: 0)
+                t.column("readChapters", .integer).notNull().defaults(to: 0)
+                t.column("currentChapterNumber", .double).notNull().defaults(to: 1)
+                t.column("currentPage", .integer).notNull().defaults(to: 1)
+                t.column("totalPages", .integer).notNull().defaults(to: 24)
+                t.column("totalMinutesRead", .double).notNull().defaults(to: 0)
+                t.column("localArchivePath", .text)
+            }
+            try db.create(index: "idx_manga_source_url", on: "manga", columns: ["sourceId", "url"])
+
+            try db.create(table: "chapter") { t in
+                t.primaryKey("id", .text)
+                t.column("mangaId", .text).notNull().references("manga", onDelete: .cascade)
+                t.column("url", .text).notNull()
+                t.column("name", .text).notNull()
+                t.column("chapterNumber", .double).notNull()
+                t.column("scanlator", .text).notNull().defaults(to: "Official")
+                t.column("uploadedAt", .datetime).notNull()
+                t.column("sourceOrder", .integer).notNull().defaults(to: 0)
+                t.column("isRead", .boolean).notNull().defaults(to: false)
+                t.column("isBookmarked", .boolean).notNull().defaults(to: false)
+                t.column("lastPageRead", .integer).notNull().defaults(to: 1)
+                t.column("lastReadAt", .datetime)
+                t.column("pageCount", .integer).notNull().defaults(to: 24)
+            }
+            try db.create(index: "idx_chapter_manga", on: "chapter", columns: ["mangaId", "chapterNumber"])
+
+            try db.create(table: "category") { t in
+                t.primaryKey("id", .text)
+                t.column("name", .text).notNull()
+                t.column("sortOrder", .integer).notNull().defaults(to: 0)
+                t.column("isDefault", .boolean).notNull().defaults(to: false)
+            }
+
+            try db.create(table: "category_manga") { t in
+                t.column("categoryId", .text).notNull().references("category", onDelete: .cascade)
+                t.column("mangaId", .text).notNull().references("manga", onDelete: .cascade)
+                t.primaryKey(["categoryId", "mangaId"])
+            }
+
+            try db.create(table: "reading_session") { t in
+                t.primaryKey("id", .text)
+                t.column("mangaId", .text).notNull().references("manga", onDelete: .cascade)
+                t.column("localDay", .text).notNull()
+                t.column("activeSeconds", .integer).notNull().defaults(to: 0)
+                t.column("pagesRead", .integer).notNull().defaults(to: 0)
+                t.column("chaptersCompleted", .integer).notNull().defaults(to: 0)
+                t.column("origin", .text).notNull().defaults(to: "live")
+            }
+            try db.create(index: "idx_session_day", on: "reading_session", columns: ["localDay"])
+
+            try db.create(table: "source_config") { t in
+                t.primaryKey("id", .text)
+                t.column("name", .text).notNull()
+                t.column("repoName", .text).notNull()
+                t.column("language", .text).notNull()
+                t.column("version", .text).notNull()
+                t.column("runtime", .text).notNull()
+                t.column("baseUrl", .text).notNull()
+                t.column("isNSFW", .boolean).notNull().defaults(to: false)
+                t.column("isMain", .boolean).notNull().defaults(to: false)
+                t.column("isInstalled", .boolean).notNull().defaults(to: true)
+                t.column("accentHex", .text).notNull().defaults(to: "#D93648")
+            }
+        }
+        try migrator.migrate(dbQueue)
+    }
+
+    public func clearAllData() throws {
+        try dbQueue.write { db in
+            try ReadingSessionRecord.deleteAll(db)
+            try CategoryMangaRecord.deleteAll(db)
+            try ChapterRecord.deleteAll(db)
+            try MangaRecord.deleteAll(db)
+            try CategoryRecord.deleteAll(db)
+            try SourceConfigRecord.deleteAll(db)
+        }
+    }
+
+    public func seedDemoDataIfEmpty() throws {
+        try dbQueue.write { db in
+            let existingCount = try MangaRecord.fetchCount(db)
+            if existingCount > 0 { return }
+
+            let now = Date()
+            let cal = Calendar.current
+
+            let categories: [CategoryRecord] = [
+                CategoryRecord(id: "cat-reading", name: "Reading", sortOrder: 0, isDefault: true),
+                CategoryRecord(id: "cat-completed", name: "Completed", sortOrder: 1),
+                CategoryRecord(id: "cat-webtoons", name: "Webtoons", sortOrder: 2),
+                CategoryRecord(id: "cat-cozy", name: "Cozy", sortOrder: 3),
+                CategoryRecord(id: "cat-ongoing", name: "Ongoing", sortOrder: 4)
+            ]
+            for cat in categories { try cat.insert(db) }
+
+            let sources: [SourceConfigRecord] = [
+                SourceConfigRecord(id: "src-mangadex", name: "MangaDex", repoName: "Suwayomi · Keiyoushi", language: "EN", version: "V1.6.41", runtime: "SUWAYOMI", baseUrl: "https://mangadex.org", isNSFW: false, isMain: true, isInstalled: true, accentHex: "#E85D26"),
+                SourceConfigRecord(id: "src-harbor", name: "HarborScans", repoName: "Genesis JS", language: "EN", version: "V1.2.4", runtime: "JS RUNTIME", baseUrl: "https://harborscans.example", isNSFW: false, isMain: false, isInstalled: true, accentHex: "#0EA5E9"),
+                SourceConfigRecord(id: "src-bloom", name: "BloomPress", repoName: "Genesis JS", language: "EN, JP", version: "V1.1.0", runtime: "JS RUNTIME", baseUrl: "https://bloompress.example", isNSFW: false, isMain: false, isInstalled: true, accentHex: "#EC4899"),
+                SourceConfigRecord(id: "src-komga", name: "Komga Home NAS", repoName: "Self-Hosted", language: "LAN", version: "V1.14.0", runtime: "KOMGA API", baseUrl: "https://komga.local", isNSFW: false, isMain: false, isInstalled: true, accentHex: "#6366F1"),
+                SourceConfigRecord(id: "src-opds", name: "Public Archive OPDS", repoName: "OPDS Catalog", language: "ALL", version: "V1.0.2", runtime: "OPDS", baseUrl: "https://opds.example", isNSFW: false, isMain: false, isInstalled: true, accentHex: "#10B981"),
+                SourceConfigRecord(id: "src-wardnine", name: "WardNine Seinen", repoName: "Keiyoushi", language: "EN", version: "V1.4.8", runtime: "SUWAYOMI", baseUrl: "https://wardnine.example", isNSFW: true, isMain: false, isInstalled: true, accentHex: "#A855F7")
+            ]
+            for src in sources { try src.insert(db) }
+
+            let manga: [MangaRecord] = [
+                MangaRecord(
+                    id: "ashen-crown",
+                    sourceId: "src-mangadex",
+                    sourceName: "MangaDex",
+                    url: "/title/ashen-crown",
+                    siteUrl: "https://mangadex.org/title/ashen-crown",
+                    title: "Ashen Crown",
+                    author: "K. Morikawa",
+                    synopsis: "An exiled royal guard carries the shattered silver crown across ash-choked provinces to bind the last cinder shrines before winter falls over the capital.",
+                    genresCSV: "Dark Fantasy, Action",
+                    themesCSV: "Post-Apocalyptic, Knights",
+                    status: "Ongoing",
+                    coverAssetKey: "ashen-crown",
+                    isNSFW: false,
+                    inLibrary: true,
+                    dateAdded: cal.date(byAdding: .day, value: -14, to: now) ?? now,
+                    lastReadAt: cal.date(byAdding: .hour, value: -2, to: now),
+                    preferredScanlator: "Auto",
+                    totalChapters: 54,
+                    readChapters: 47,
+                    currentChapterNumber: 48,
+                    currentPage: 16,
+                    totalPages: 24,
+                    totalMinutesRead: 1884
+                ),
+                MangaRecord(
+                    id: "tidebound",
+                    sourceId: "src-harbor",
+                    sourceName: "HarborScans",
+                    url: "/series/tidebound",
+                    siteUrl: "https://harborscans.example/series/tidebound",
+                    title: "Tidebound",
+                    author: "Seo Ha-rin",
+                    synopsis: "Every storm tide brings wreckage from vessels that have not yet sailed. A lighthouse keeper's daughter maps warnings hidden in the fog.",
+                    genresCSV: "Mystery, Drama",
+                    themesCSV: "Maritime",
+                    status: "Ongoing",
+                    coverAssetKey: "tidebound",
+                    isNSFW: false,
+                    inLibrary: true,
+                    dateAdded: cal.date(byAdding: .day, value: -10, to: now) ?? now,
+                    lastReadAt: cal.date(byAdding: .day, value: -1, to: now),
+                    preferredScanlator: "Auto",
+                    readingModeOverride: ReadingMode.webtoon.rawValue,
+                    totalChapters: 85,
+                    readChapters: 81,
+                    currentChapterNumber: 82,
+                    currentPage: 19,
+                    totalPages: 34,
+                    totalMinutesRead: 1608
+                ),
+                MangaRecord(
+                    id: "neon-ronin",
+                    sourceId: "src-mangadex",
+                    sourceName: "MangaDex",
+                    url: "/title/neon-ronin",
+                    siteUrl: "https://mangadex.org/title/neon-ronin",
+                    title: "Neon Ronin",
+                    author: "R. Takahashi",
+                    synopsis: "In rain-flooded Ward 9, a courier with an illegal high-frequency blade hunts the syndicate that erased his clan's neural ledger.",
+                    genresCSV: "Cyberpunk, Action",
+                    themesCSV: "Noir",
+                    status: "Ongoing",
+                    coverAssetKey: "neon-ronin",
+                    isNSFW: true,
+                    inLibrary: true,
+                    dateAdded: cal.date(byAdding: .day, value: -9, to: now) ?? now,
+                    lastReadAt: cal.date(byAdding: .day, value: -2, to: now),
+                    preferredScanlator: "Auto",
+                    totalChapters: 36,
+                    readChapters: 30,
+                    currentChapterNumber: 31,
+                    currentPage: 8,
+                    totalPages: 24,
+                    totalMinutesRead: 852
+                ),
+                MangaRecord(
+                    id: "moonlit-cafe",
+                    sourceId: "src-komga",
+                    sourceName: "Komga Home NAS",
+                    url: "/series/moonlit-cafe",
+                    siteUrl: "https://komga.local/series/moonlit-cafe",
+                    title: "Moonlit Café",
+                    author: "N. Hoshino",
+                    synopsis: "A quiet midnight bakery tucked beside a rural train crossing serves warm toast to late-shift commuters and lingering ghosts.",
+                    genresCSV: "Slice of Life",
+                    themesCSV: "Cozy",
+                    status: "Ongoing",
+                    coverAssetKey: "moonlit-cafe",
+                    isNSFW: false,
+                    inLibrary: true,
+                    dateAdded: cal.date(byAdding: .day, value: -20, to: now) ?? now,
+                    lastReadAt: cal.date(byAdding: .day, value: -3, to: now),
+                    preferredScanlator: "Official",
+                    totalChapters: 29,
+                    readChapters: 29,
+                    currentChapterNumber: 29,
+                    currentPage: 20,
+                    totalPages: 20,
+                    totalMinutesRead: 690
+                ),
+                MangaRecord(
+                    id: "spring-letter",
+                    sourceId: "src-bloom",
+                    sourceName: "BloomPress",
+                    url: "/series/spring-letter",
+                    siteUrl: "https://bloompress.example/series/spring-letter",
+                    title: "Spring Letter",
+                    author: "Aoiazawa",
+                    synopsis: "Two quiet classmates trade unsigned margin sketches inside a borrowed library anthology across their final spring term.",
+                    genresCSV: "Slice of Life, Romance",
+                    themesCSV: "Cozy",
+                    status: "Completed",
+                    coverAssetKey: "spring-letter",
+                    isNSFW: false,
+                    inLibrary: true,
+                    dateAdded: cal.date(byAdding: .day, value: -40, to: now) ?? now,
+                    lastReadAt: cal.date(byAdding: .day, value: -34, to: now),
+                    preferredScanlator: "BloomPress",
+                    totalChapters: 64,
+                    readChapters: 64,
+                    currentChapterNumber: 64,
+                    currentPage: 26,
+                    totalPages: 26,
+                    totalMinutesRead: 1170
+                ),
+                MangaRecord(
+                    id: "skyforge",
+                    sourceId: "src-mangadex",
+                    sourceName: "MangaDex",
+                    url: "/title/skyforge",
+                    siteUrl: "https://mangadex.org/title/skyforge",
+                    title: "Skyforge",
+                    author: "M. Vance",
+                    synopsis: "Airship smiths race across floating archipelagos to rekindle sunken sky-forges before the cloud sea freezes.",
+                    genresCSV: "Adventure, Action",
+                    themesCSV: "Knights",
+                    status: "Ongoing",
+                    coverAssetKey: "skyforge",
+                    isNSFW: false,
+                    inLibrary: false,
+                    dateAdded: cal.date(byAdding: .day, value: -1, to: now) ?? now,
+                    lastReadAt: nil,
+                    preferredScanlator: "Auto",
+                    totalChapters: 118,
+                    readChapters: 0,
+                    currentChapterNumber: 1,
+                    currentPage: 1,
+                    totalPages: 22,
+                    totalMinutesRead: 0
+                )
+            ]
+
+            for item in manga {
+                try item.insert(db)
+                for offset in 0..<min(12, item.totalChapters) {
+                    let chNum = Double(item.totalChapters - offset)
+                    let scanlators = ["CinderScans", "AshTranslators", "ShadowMTL"]
+                    let scan = offset % 3 == 0 ? scanlators[0] : (offset % 2 == 0 ? scanlators[1] : scanlators[0])
+                    let ch = ChapterRecord(
+                        id: "\(item.id)-ch-\(Int(chNum))",
+                        mangaId: item.id,
+                        url: "\(item.url)/chapter-\(Int(chNum))",
+                        name: "Chapter \(Int(chNum))",
+                        chapterNumber: chNum,
+                        scanlator: scan,
+                        uploadedAt: cal.date(byAdding: .day, value: -(offset * 3), to: now) ?? now,
+                        sourceOrder: offset,
+                        isRead: Int(chNum) <= item.readChapters,
+                        isBookmarked: item.id == "ashen-crown" && Int(chNum) == 48,
+                        lastPageRead: Int(chNum) == Int(item.currentChapterNumber) ? item.currentPage : 1,
+                        lastReadAt: Int(chNum) == Int(item.currentChapterNumber) ? item.lastReadAt : nil,
+                        pageCount: item.totalPages
+                    )
+                    try ch.insert(db)
+                }
+            }
+
+            let links: [(String, String)] = [
+                ("cat-reading", "ashen-crown"),
+                ("cat-ongoing", "ashen-crown"),
+                ("cat-reading", "tidebound"),
+                ("cat-webtoons", "tidebound"),
+                ("cat-reading", "neon-ronin"),
+                ("cat-ongoing", "neon-ronin"),
+                ("cat-reading", "moonlit-cafe"),
+                ("cat-cozy", "moonlit-cafe"),
+                ("cat-completed", "spring-letter"),
+                ("cat-cozy", "spring-letter")
+            ]
+            for (cId, mId) in links {
+                try CategoryMangaRecord(categoryId: cId, mangaId: mId).insert(db)
+            }
+
+            let fmt = DateFormatter()
+            fmt.dateFormat = "yyyy-MM-dd"
+            fmt.locale = Locale(identifier: "en_US_POSIX")
+            for dayOffset in 0..<14 {
+                guard let day = cal.date(byAdding: .day, value: -dayOffset, to: now) else { continue }
+                let targetId = dayOffset % 3 == 0 ? "ashen-crown" : (dayOffset % 2 == 0 ? "tidebound" : "moonlit-cafe")
+                let sess = ReadingSessionRecord(
+                    id: "seed-sess-\(dayOffset)",
+                    mangaId: targetId,
+                    localDay: fmt.string(from: day),
+                    activeSeconds: 900 + (dayOffset % 4) * 420,
+                    pagesRead: 18 + (dayOffset % 5) * 6,
+                    chaptersCompleted: 1 + (dayOffset % 2),
+                    origin: "live"
+                )
+                try sess.insert(db)
+            }
+        }
+    }
+
+    public func fetchAllManga() throws -> [MangaRecord] {
+        try dbQueue.read { db in
+            try MangaRecord.order(Column("lastReadAt").desc, Column("dateAdded").desc).fetchAll(db)
+        }
+    }
+
+    public func fetchLibrary() throws -> [MangaRecord] {
+        try dbQueue.read { db in
+            try MangaRecord
+                .filter(Column("inLibrary") == true)
+                .order(Column("lastReadAt").desc, Column("dateAdded").desc)
+                .fetchAll(db)
+        }
+    }
+
+    public func fetchChapters(mangaId: String) throws -> [ChapterRecord] {
+        try dbQueue.read { db in
+            try ChapterRecord
+                .filter(Column("mangaId") == mangaId)
+                .order(Column("chapterNumber").desc)
+                .fetchAll(db)
+        }
+    }
+
+    public func fetchCategories() throws -> [CategoryRecord] {
+        try dbQueue.read { db in
+            try CategoryRecord.order(Column("sortOrder").asc, Column("name").asc).fetchAll(db)
+        }
+    }
+
+    public func fetchCategoryLinks() throws -> [CategoryMangaRecord] {
+        try dbQueue.read { db in
+            try CategoryMangaRecord.fetchAll(db)
+        }
+    }
+
+    @discardableResult
+    public func createCategory(name: String) throws -> CategoryRecord {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        return try dbQueue.write { db in
+            let maxOrder = try Int.fetchOne(db, sql: "SELECT COALESCE(MAX(sortOrder), -1) FROM category") ?? -1
+            let rec = CategoryRecord(name: trimmed, sortOrder: maxOrder + 1)
+            try rec.insert(db)
+            return rec
+        }
+    }
+
+    public func deleteCategory(id: String) throws {
+        try dbQueue.write { db in
+            _ = try CategoryRecord.deleteOne(db, key: id)
+        }
+    }
+
+    public func setMangaInLibrary(id: String, inLibrary: Bool) throws {
+        try dbQueue.write { db in
+            if var item = try MangaRecord.fetchOne(db, key: id) {
+                item.inLibrary = inLibrary
+                try item.update(db)
+            }
+        }
+    }
+
+    public func upsertManga(_ manga: MangaRecord, chapters: [ChapterRecord] = [], categoryIds: [String] = []) throws {
+        try dbQueue.write { db in
+            try manga.save(db)
+            for ch in chapters {
+                try ch.save(db)
+            }
+            for catId in categoryIds {
+                try CategoryMangaRecord(categoryId: catId, mangaId: manga.id).save(db)
+            }
+        }
+    }
+
+    public func updateProgress(mangaId: String, chapterNumber: Double, page: Int, totalPages: Int, bookmarked: Bool? = nil) throws {
+        let now = Date()
+        try dbQueue.write { db in
+            if var manga = try MangaRecord.fetchOne(db, key: mangaId) {
+                manga.currentChapterNumber = chapterNumber
+                manga.currentPage = max(1, page)
+                manga.totalPages = max(1, totalPages)
+                manga.lastReadAt = now
+                if page >= totalPages {
+                    manga.readChapters = max(manga.readChapters, Int(chapterNumber))
+                }
+                try manga.update(db)
+            }
+            if var ch = try ChapterRecord
+                .filter(Column("mangaId") == mangaId && Column("chapterNumber") == chapterNumber)
+                .fetchOne(db)
+            {
+                ch.lastPageRead = max(1, page)
+                ch.lastReadAt = now
+                if page >= totalPages {
+                    ch.isRead = true
+                }
+                if let bookmarked {
+                    ch.isBookmarked = bookmarked
+                }
+                try ch.update(db)
+            }
+        }
+    }
+
+    public func recordReadingSession(mangaId: String, activeSeconds: Int, pagesRead: Int = 1, chaptersCompleted: Int = 0) throws {
+        let fmt = DateFormatter()
+        fmt.dateFormat = "yyyy-MM-dd"
+        fmt.locale = Locale(identifier: "en_US_POSIX")
+        let today = fmt.string(from: Date())
+
+        try dbQueue.write { db in
+            if var existing = try ReadingSessionRecord
+                .filter(Column("mangaId") == mangaId && Column("localDay") == today && Column("origin") == "live")
+                .fetchOne(db)
+            {
+                existing.activeSeconds += activeSeconds
+                existing.pagesRead += pagesRead
+                existing.chaptersCompleted += chaptersCompleted
+                try existing.update(db)
+            } else {
+                let rec = ReadingSessionRecord(
+                    mangaId: mangaId,
+                    localDay: today,
+                    activeSeconds: activeSeconds,
+                    pagesRead: pagesRead,
+                    chaptersCompleted: chaptersCompleted,
+                    origin: "live"
+                )
+                try rec.insert(db)
+            }
+
+            if var manga = try MangaRecord.fetchOne(db, key: mangaId) {
+                manga.totalMinutesRead += Double(activeSeconds) / 60.0
+                try manga.update(db)
+            }
+        }
+    }
+
+    public func fetchSessions() throws -> [ReadingSessionRecord] {
+        try dbQueue.read { db in
+            try ReadingSessionRecord.order(Column("localDay").desc).fetchAll(db)
+        }
+    }
+
+    public func fetchSources() throws -> [SourceConfigRecord] {
+        try dbQueue.read { db in
+            try SourceConfigRecord.order(Column("isMain").desc, Column("name").asc).fetchAll(db)
+        }
+    }
+
+    public func pinMainSource(id: String) throws {
+        try dbQueue.write { db in
+            try db.execute(sql: "UPDATE source_config SET isMain = 0")
+            try db.execute(sql: "UPDATE source_config SET isMain = 1, isInstalled = 1 WHERE id = ?", arguments: [id])
+        }
+    }
+
+    public func setSourceInstalled(id: String, installed: Bool) throws {
+        try dbQueue.write { db in
+            try db.execute(sql: "UPDATE source_config SET isInstalled = ?, isMain = CASE WHEN ? = 0 THEN 0 ELSE isMain END WHERE id = ?", arguments: [installed, installed, id])
+        }
+    }
+}
