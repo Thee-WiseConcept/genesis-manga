@@ -163,6 +163,7 @@ public struct RootTabView: View {
                         )
                 }
                 .buttonStyle(.plain)
+                .accessibilityIdentifier("tab-\(tab.rawValue)")
             }
         }
         .padding(5)

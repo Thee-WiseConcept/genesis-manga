@@ -59,6 +59,18 @@ public enum ReaderBackground: String, CaseIterable, Codable, Sendable, Identifia
     public var displayName: String { rawValue }
 }
 
+public enum ReaderNavigationMode: String, CaseIterable, Codable, Sendable, Identifiable {
+    case swipeAndTap = "Swipe + Tap Zones"
+    case swipeOnly = "Swipe Only"
+    case tapOnly = "Tap Only"
+
+    public var id: String { rawValue }
+    public var displayName: String { rawValue }
+
+    public var allowsSwipe: Bool { self != .tapOnly }
+    public var allowsTapZones: Bool { self != .swipeOnly }
+}
+
 public enum NSFWMode: String, CaseIterable, Codable, Sendable, Identifiable {
     case blur
     case show

@@ -16,6 +16,8 @@ public struct BrowseView: View {
     @State private var filterDate = "Any time"
     @State private var showCBZImporter = false
     @State private var showRepoSheet = false
+    @State private var showManageReposSheet = false
+    @State private var repoNameInput = ""
     @State private var repoURLInput = ""
 
     public init() {}
@@ -59,6 +61,7 @@ public struct BrowseView: View {
                                 .foregroundStyle(store.browseSubTab == "search" ? p.text : p.textSubtle)
                         }
                         .buttonStyle(.plain)
+                        .accessibilityIdentifier("browse-search-tab")
 
                         Button { store.browseSubTab = "sources" } label: {
                             Text("Sources")
@@ -66,6 +69,7 @@ public struct BrowseView: View {
                                 .foregroundStyle(store.browseSubTab == "sources" ? p.text : p.textSubtle)
                         }
                         .buttonStyle(.plain)
+                        .accessibilityIdentifier("browse-sources-tab")
                     }
 
                     Spacer()
@@ -130,6 +134,7 @@ public struct BrowseView: View {
                                 .padding(.vertical, 7)
                                 .background(p.actionSoft, in: Capsule())
                         }
+                        .accessibilityIdentifier("search-filter-btn")
                     }
                 }
             }
@@ -161,14 +166,19 @@ public struct BrowseView: View {
             NavigationStack {
                 Form {
                     Section("Add Genesis JS / Suwayomi / OPDS URL") {
+                        TextField("Source Name (e.g. Comick Mirror)", text: $repoNameInput)
+                            .accessibilityIdentifier("repo-name-input")
                         TextField("https://example.org/index.min.json", text: $repoURLInput)
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
+                            .accessibilityIdentifier("repo-url-input")
                         Button("Verify & Add Repo") {
-                            store.showToast("Repository registered.")
+                            store.addCustomSource(name: repoNameInput, url: repoURLInput)
+                            repoNameInput = ""
                             repoURLInput = ""
                             showRepoSheet = false
                         }
+                        .accessibilityIdentifier("repo-save-btn")
                     }
                     Section {
                         Text("Genesis ships with zero bundled repositories. Connect your own local Komga/Suwayomi server, OPDS catalog, or JS repo URL.")
@@ -183,13 +193,88 @@ public struct BrowseView: View {
                 }
             }
         }
+        .sheet(isPresented: $showManageReposSheet) {
+            NavigationStack {
+                List {
+                    let active = store.sources.filter(\.isInstalled)
+                    let removed = store.sources.filter { !$0.isInstalled }
+
+                    Section("Installed Sources (\(active.count))") {
+                        ForEach(active) { src in
+                            HStack {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(src.name).font(.subheadline.weight(.semibold))
+                                    Text(src.baseUrl.isEmpty ? src.repoName : src.baseUrl)
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(1)
+                                }
+                                Spacer()
+                                if src.isMain {
+                                    Text("MAIN")
+                                        .font(.caption2.weight(.bold))
+                                        .foregroundStyle(p.actionText)
+                                        .padding(.horizontal, 8)
+                                        .padding(.vertical, 3)
+                                        .background(p.actionSoft, in: Capsule())
+                                }
+                            }
+                            .swipeActions(edge: .trailing) {
+                                Button("Remove", role: .destructive) {
+                                    store.removeSource(src.id)
+                                }
+                                if !src.isMain {
+                                    Button("Pin Main") {
+                                        store.pinMainSource(src.id)
+                                    }
+                                    .tint(.blue)
+                                }
+                            }
+                        }
+                    }
+
+                    if !removed.isEmpty {
+                        Section("Removed Sources") {
+                            ForEach(removed) { src in
+                                HStack {
+                                    Text(src.name)
+                                    Spacer()
+                                    Button("Restore") {
+                                        store.restoreSource(src.id)
+                                    }
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(p.actionText)
+                                }
+                            }
+                        }
+                    }
+                }
+                .navigationTitle("Manage Sources")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("Done") { showManageReposSheet = false }
+                    }
+                }
+            }
+        }
         .fileImporter(
             isPresented: $showCBZImporter,
-            allowedContentTypes: [UTType(filenameExtension: "cbz") ?? .zip, .zip],
+            allowedContentTypes: [
+                .item,
+                .data,
+                .zip,
+                UTType(filenameExtension: "cbz") ?? .item
+            ],
             allowsMultipleSelection: false
         ) { result in
-            if case .success(let urls) = result, let url = urls.first {
-                store.importLocalCBZ(from: url)
+            switch result {
+            case .success(let urls):
+                if let url = urls.first {
+                    store.importLocalCBZ(from: url)
+                }
+            case .failure(let error):
+                store.showToast("Could not open archive: \(error.localizedDescription)")
             }
         }
     }
@@ -237,6 +322,7 @@ public struct BrowseView: View {
                 .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder(p.cardRim, lineWidth: 1))
             }
             .buttonStyle(.plain)
+            .accessibilityIdentifier("sources-local-btn")
 
             HStack {
                 Text("REPO SOURCES")
@@ -247,12 +333,14 @@ public struct BrowseView: View {
                 Button("Add") { showRepoSheet = true }
                     .font(.footnote.weight(.semibold))
                     .foregroundStyle(p.actionText)
+                    .accessibilityIdentifier("sources-add-btn")
                 Button("Manage") {
-                    store.showToast("\(installed.count) installed sources active")
+                    showManageReposSheet = true
                 }
                 .font(.footnote.weight(.semibold))
                 .foregroundStyle(p.textMuted)
                 .padding(.leading, 8)
+                .accessibilityIdentifier("sources-manage-btn")
             }
             .padding(.top, 4)
 

@@ -90,6 +90,17 @@ jobs:
 
           xcrun simctl boot "$UDID" || true
           xcrun simctl bootstatus "$UDID" -b
+
+          xcodebuild \
+            -project Genesis.xcodeproj \
+            -scheme Genesis \
+            -destination "platform=iOS Simulator,id=$UDID" \
+            -clonedSourcePackagesDirPath build/SourcePackages \
+            -derivedDataPath build/SimDerivedData \
+            -only-testing:GenesisUITests \
+            test
+
+          xcrun simctl uninstall "$UDID" com.genesis.manga || true
           xcrun simctl install "$UDID" build/SimDerivedData/Build/Products/Debug-iphonesimulator/Genesis.app
 
           for tab in home library sources details reader settings; do

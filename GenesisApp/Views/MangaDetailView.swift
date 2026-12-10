@@ -8,10 +8,14 @@ public struct MangaDetailView: View {
     @State private var synopsisExpanded = false
     @State private var selectedTeam = "auto"
     @State private var sortDescending = true
+    @State private var filterUnreadOnly = false
+    @State private var filterBookmarkedOnly = false
     @State private var showTeamSheet = false
+    @State private var showCategorySheet = false
 
     public init(manga: MangaRecord) {
         self.manga = manga
+        self._selectedTeam = State(initialValue: manga.preferredScanlator.isEmpty ? "auto" : manga.preferredScanlator)
     }
 
     private var teamOptions: [String] {
@@ -23,6 +27,12 @@ public struct MangaDetailView: View {
         var list = store.chapters(for: manga.id)
         if selectedTeam != "auto" && selectedTeam != "all" {
             list = list.filter { $0.scanlator == selectedTeam }
+        }
+        if filterUnreadOnly {
+            list = list.filter { !$0.isRead }
+        }
+        if filterBookmarkedOnly {
+            list = list.filter(\.isBookmarked)
         }
         return sortDescending ? list : list.reversed()
     }
@@ -110,7 +120,7 @@ public struct MangaDetailView: View {
                     }
                 }
 
-                // 3-Button Action Strip (In Library | Tracking | Web View)
+                // Action Strip (In Library | Categories | Web View)
                 HStack {
                     Button {
                         store.toggleInLibrary(manga)
@@ -121,10 +131,16 @@ public struct MangaDetailView: View {
                             .frame(maxWidth: .infinity)
                     }
 
-                    Label("Tracking", systemImage: "arrow.triangle.2.circlepath")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(p.textMuted)
-                        .frame(maxWidth: .infinity)
+                    Button {
+                        showCategorySheet = true
+                    } label: {
+                        let catCount = store.categories(for: manga.id).count
+                        Label(catCount > 0 ? "Categories (\(catCount))" : "Categories", systemImage: "tag")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(p.text)
+                            .frame(maxWidth: .infinity)
+                    }
+                    .accessibilityIdentifier("detail-categories-btn")
 
                     Button {
                         store.openWebsite(manga.siteUrl.isEmpty ? "https://mangadex.org" : manga.siteUrl)
@@ -197,6 +213,7 @@ public struct MangaDetailView: View {
                                 .font(.caption.weight(.semibold))
                                 .foregroundStyle(p.actionText)
                         }
+                        .accessibilityIdentifier("detail-team-btn")
                     }
 
                     Spacer()
@@ -259,13 +276,23 @@ public struct MangaDetailView: View {
             .padding(.bottom, 108)
         }
         .background(p.canvas)
+        .sheet(isPresented: $showCategorySheet) {
+            CategoryAssignSheet(manga: manga)
+                .presentationDetents([.medium, .large])
+        }
         .sheet(isPresented: $showTeamSheet) {
             NavigationStack {
                 List {
+                    Section("Chapter Filters") {
+                        Toggle("Unread Only", isOn: $filterUnreadOnly)
+                        Toggle("Bookmarked Only", isOn: $filterBookmarkedOnly)
+                    }
+
                     Section("Scanlation / Translation Team") {
                         ForEach(teamOptions, id: \.self) { opt in
                             Button {
                                 selectedTeam = opt
+                                store.setPreferredScanlator(for: manga.id, scanlator: opt)
                                 showTeamSheet = false
                             } label: {
                                 HStack {
@@ -295,7 +322,7 @@ public struct MangaDetailView: View {
                     }
                 }
             }
-            .presentationDetents([.medium])
+            .presentationDetents([.medium, .large])
         }
     }
 }

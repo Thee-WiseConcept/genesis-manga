@@ -26,6 +26,8 @@ public struct CoverView: View {
                 }
             }
         }
+        .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
+        .clipped()
         .blur(radius: blurred ? 16 : 0)
         .scaleEffect(blurred ? 1.12 : 1.0)
         .overlay {
@@ -51,20 +53,20 @@ public struct CoverView: View {
 
     private var fallbackArt: some View {
         let colors = gradientColors(for: manga.coverAssetKey.isEmpty ? manga.title : manga.coverAssetKey)
-        return ZStack(alignment: .bottomLeading) {
-            LinearGradient(colors: colors, startPoint: .topLeading, endPoint: .bottomTrailing)
-            Circle()
-                .fill(Color.white.opacity(0.12))
-                .frame(width: 72, height: 72)
-                .offset(x: 24, y: -36)
-            VStack(alignment: .leading, spacing: 2) {
-                Spacer()
-                Text(manga.title.prefix(2).uppercased())
-                    .font(.system(size: 18, weight: .black, design: .rounded))
-                    .foregroundStyle(Color.white.opacity(0.88))
+        return LinearGradient(colors: colors, startPoint: .topLeading, endPoint: .bottomTrailing)
+            .overlay(alignment: .topTrailing) {
+                Circle()
+                    .fill(Color.white.opacity(0.12))
+                    .frame(width: 64, height: 64)
+                    .offset(x: 20, y: -24)
             }
-            .padding(8)
-        }
+            .overlay(alignment: .bottomLeading) {
+                Text(manga.title.prefix(2).uppercased())
+                    .font(.system(size: 16, weight: .black, design: .rounded))
+                    .foregroundStyle(Color.white.opacity(0.88))
+                    .padding(6)
+            }
+            .clipped()
     }
 
     private func gradientColors(for key: String) -> [Color] {

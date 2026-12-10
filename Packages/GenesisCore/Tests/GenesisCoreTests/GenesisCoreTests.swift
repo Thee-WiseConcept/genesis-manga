@@ -188,4 +188,141 @@ struct GenesisCoreTests {
         #expect(ashen?.readChapters == 47) // Smart Merge kept furthest local progress!
         #expect(lib.contains(where: { $0.title == "Glass Observatory" }))
     }
+
+    @Test("Custom category assignment, chapter progress & scanlation persistence")
+    func testCategoryAssignmentAndScanlatorPersistence() throws {
+        let db = try DatabaseManager.inMemory()
+        try db.seedDemoDataIfEmpty()
+
+        let created = try db.createCategory(name: "Sci-Fi Favorites")
+        try db.setMangaCategories(mangaId: "ashen-crown", categoryIds: [created.id, "cat-reading"])
+        let links = try db.fetchCategoryLinks().filter { $0.mangaId == "ashen-crown" }
+        #expect(links.count == 2)
+        #expect(links.contains(where: { $0.categoryId == created.id }))
+
+        try db.updatePreferredScanlator(mangaId: "ashen-crown", scanlator: "VanguardTL")
+        try db.updateProgress(mangaId: "ashen-crown", chapterNumber: 49, page: 12, totalPages: 24, bookmarked: true)
+        let updated = try db.fetchAllManga().first(where: { $0.id == "ashen-crown" })
+        #expect(updated?.preferredScanlator == "VanguardTL")
+        #expect(updated?.currentChapterNumber == 49)
+        #expect(updated?.currentPage == 12)
+    }
+
+    @Test("Add, pin, remove & restore repository sources")
+    func testAddPinRemoveRestoreSource() throws {
+        let db = try DatabaseManager.inMemory()
+        try db.seedDemoDataIfEmpty()
+
+        let added = try db.addSource(
+            name: "Comick Mirror",
+            repoURL: "https://comick.example/index.json",
+            runtime: "GenesisJS",
+            language: "EN",
+            isNSFW: false
+        )
+        try db.pinMainSource(id: added.id)
+        var sources = try db.fetchSources()
+        #expect(sources.first(where: { $0.id == added.id })?.isMain == true)
+
+        try db.setSourceInstalled(id: added.id, installed: false)
+        sources = try db.fetchSources()
+        #expect(sources.first(where: { $0.id == added.id })?.isInstalled == false)
+        #expect(sources.contains(where: { $0.isInstalled && $0.isMain }))
+
+        try db.setSourceInstalled(id: added.id, installed: true)
+        sources = try db.fetchSources()
+        #expect(sources.first(where: { $0.id == added.id })?.isInstalled == true)
+    }
+
+    @Test("Dual sequential backup merge (.tmb + .eclipsebk)")
+    func testDualBackupMergeTmbAndEclipse() throws {
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("test-dual-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmp) }
+
+        let dbPath = tmp.appendingPathComponent("tachimanga.db")
+        let tmbQueue = try DatabaseQueue(path: dbPath.path)
+        try tmbQueue.write { db in
+            try db.execute(sql: """
+                CREATE TABLE Category (id INTEGER PRIMARY KEY, name TEXT, order_num INTEGER, is_default INTEGER);
+                CREATE TABLE Manga (id INTEGER PRIMARY KEY, url TEXT, title TEXT, artist TEXT, author TEXT, description TEXT, genre TEXT, status INTEGER, thumbnail_url TEXT, source INTEGER, in_library INTEGER, date_added INTEGER);
+                CREATE TABLE CategoryManga (id INTEGER PRIMARY KEY, category INTEGER, manga INTEGER);
+                CREATE TABLE Chapter (id INTEGER PRIMARY KEY, url TEXT, name TEXT, chapter_number REAL, scanlator TEXT, read INTEGER, bookmark INTEGER, last_page_read INTEGER, last_read_at INTEGER, source_order INTEGER, page_count INTEGER, manga INTEGER);
+                CREATE TABLE History (id INTEGER PRIMARY KEY, is_delete INTEGER, manga_id INTEGER, read_duration INTEGER);
+                CREATE TABLE Stats (id INTEGER PRIMARY KEY, is_delete INTEGER, day INTEGER, manga_id INTEGER, read_duration INTEGER);
+            """)
+            try db.execute(sql: "INSERT INTO Category (id, name, order_num, is_default) VALUES (1, 'Imported', 1, 0)")
+            try db.execute(sql: "INSERT INTO Manga (id, url, title, artist, author, description, genre, status, thumbnail_url, source, in_library, date_added) VALUES (10, '/m/10', 'Dual Saga', 'A', 'A', 'Desc', 'Action', 1, '', 2499283573021220255, 1, 1796800000)")
+            try db.execute(sql: "INSERT INTO CategoryManga (category, manga) VALUES (1, 10)")
+            try db.execute(sql: "INSERT INTO Chapter (url, name, chapter_number, scanlator, read, bookmark, last_page_read, last_read_at, source_order, page_count, manga) VALUES ('/ch/10', 'Ch. 10', 10.0, 'TachiScans', 1, 0, 20, 1796820000, 0, 20, 10)")
+        }
+        let innerZip = tmp.appendingPathComponent("contents.zip")
+        do {
+            let inner = try Archive(url: innerZip, accessMode: .create)
+            try inner.addEntry(with: "tachimanga.db", relativeTo: tmp)
+        }
+        let tmbURL = tmp.appendingPathComponent("dual.tmb")
+        do {
+            let outer = try Archive(url: tmbURL, accessMode: .create)
+            try outer.addEntry(with: "contents.zip", relativeTo: tmp)
+        }
+
+        let snapshotJSON = """
+        {
+          "version": 1,
+          "titles": [
+            { "id": "ec-1", "title": "Dual Saga", "author": "A", "sourceId": "src-mangadex", "remoteUrl": "https://mangadex.org/title/dual", "genres": ["Action"], "totalChapters": 20, "mature": false, "publishStatus": "Ongoing" }
+          ],
+          "chapters": [],
+          "categories": [{ "id": "c-2", "name": "Eclipse Picks" }],
+          "libraryEntries": [{ "titleId": "ec-1", "categoryIds": ["c-2"] }],
+          "progress": [{ "titleId": "ec-1", "currentPage": 7, "currentChapter": 15, "completedChapters": 14, "totalReadingMinutes": 120 }]
+        }
+        """
+        try "{\"format\":\"eclipse\",\"version\":1}".data(using: .utf8)!.write(to: tmp.appendingPathComponent("manifest.json"))
+        try snapshotJSON.data(using: .utf8)!.write(to: tmp.appendingPathComponent("snapshot.json"))
+        try "[]".data(using: .utf8)!.write(to: tmp.appendingPathComponent("activity-archive.json"))
+        let ecURL = tmp.appendingPathComponent("dual.eclipsebk")
+        do {
+            let ecArchive = try Archive(url: ecURL, accessMode: .create)
+            try ecArchive.addEntry(with: "manifest.json", relativeTo: tmp)
+            try ecArchive.addEntry(with: "snapshot.json", relativeTo: tmp)
+            try ecArchive.addEntry(with: "activity-archive.json", relativeTo: tmp)
+        }
+
+        let db = try DatabaseManager.inMemory()
+        let importer = BackupImportService()
+        _ = try importer.applyImport(bundle: try importer.parse(url: tmbURL), strategy: .smartMerge, to: db)
+        let report2 = try importer.applyImport(bundle: try importer.parse(url: ecURL), strategy: .smartMerge, to: db)
+        #expect(report2.titlesUpdated == 1)
+
+        let merged = try db.fetchLibrary().first(where: { $0.title == "Dual Saga" })
+        #expect(merged?.readChapters == 14)
+        #expect(merged?.currentChapterNumber == 15)
+    }
+
+    @Test("Local CBZ archive reader sorts natural page order")
+    func testLocalCBZArchiveReader() throws {
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("test-cbz-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmp) }
+
+        let dummyBytes = Data([0x89, 0x50, 0x4E, 0x47])
+        for name in ["10.png", "2.png", "1.jpg", "notes.txt"] {
+            try dummyBytes.write(to: tmp.appendingPathComponent(name))
+        }
+        let cbzURL = tmp.appendingPathComponent("Vol1.cbz")
+        do {
+            let arc = try Archive(url: cbzURL, accessMode: .create)
+            for name in ["10.png", "2.png", "1.jpg", "notes.txt"] {
+                try arc.addEntry(with: name, relativeTo: tmp)
+            }
+        }
+
+        let reader = LocalArchiveReader()
+        let entries = try reader.sortedImageEntries(in: cbzURL)
+        #expect(entries == ["1.jpg", "2.png", "10.png"])
+        let data = try reader.extractPageData(entryPath: "2.png", from: cbzURL)
+        #expect(data == dummyBytes)
+    }
 }

@@ -12,6 +12,7 @@ public struct LibraryView: View {
     @State private var sortAscending = false
     @State private var showCategoriesSheet = false
     @State private var showSortSheet = false
+    @State private var assignManga: MangaRecord?
     @State private var newCategoryName = ""
 
     public init() {}
@@ -107,6 +108,10 @@ public struct LibraryView: View {
             sortSheet(palette: p)
                 .presentationDetents([.medium])
         }
+        .sheet(item: $assignManga) { item in
+            CategoryAssignSheet(manga: item)
+                .presentationDetents([.medium, .large])
+        }
     }
 
     private func header(palette p: GenesisPalette) -> some View {
@@ -187,6 +192,7 @@ public struct LibraryView: View {
                         .background(p.surface2, in: Circle())
                 }
                 .accessibilityLabel("Create or edit categories")
+                .accessibilityIdentifier("lib-create-category-btn")
 
                 Button {
                     showSortSheet = true
@@ -198,6 +204,7 @@ public struct LibraryView: View {
                         .background(p.surface2, in: Circle())
                 }
                 .accessibilityLabel("Sort library")
+                .accessibilityIdentifier("lib-sort-btn")
 
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 4) {
@@ -296,7 +303,7 @@ public struct LibraryView: View {
                 .buttonStyle(.plain)
 
                 Button {
-                    showCategoriesSheet = true
+                    assignManga = manga
                 } label: {
                     Image(systemName: "tag")
                         .font(.caption.weight(.semibold))
@@ -305,6 +312,7 @@ public struct LibraryView: View {
                         .background(p.surface2, in: Circle())
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel("Assign categories")
             }
         }
         .padding(13)
@@ -319,6 +327,7 @@ public struct LibraryView: View {
                     TextField("New category name (e.g. Seinen)...", text: $newCategoryName)
                         .padding(10)
                         .background(p.surface2, in: RoundedRectangle(cornerRadius: 12))
+                        .accessibilityIdentifier("lib-cat-input")
                     Button {
                         store.createCategory(name: newCategoryName)
                         newCategoryName = ""
@@ -330,6 +339,7 @@ public struct LibraryView: View {
                             .padding(.vertical, 10)
                             .background(p.action, in: RoundedRectangle(cornerRadius: 12))
                     }
+                    .accessibilityIdentifier("lib-cat-create-btn")
                 }
 
                 List {

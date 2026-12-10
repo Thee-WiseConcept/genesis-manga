@@ -1,0 +1,127 @@
+import XCTest
+
+final class GenesisUITests: XCTestCase {
+    @MainActor
+    func testFullNewUserJourney() throws {
+        continueAfterFailure = false
+
+        let app = XCUIApplication()
+        app.launch()
+
+        // QA-01: Root Tab Bar & Home
+        let settingsTab = app.buttons["tab-settings"]
+        XCTAssertTrue(settingsTab.waitForExistence(timeout: 6), "Root tab bar should appear on launch")
+
+        // QA-02: Settings -> Backup Importer ("Choose .tmb or .eclipsebk File" opens cleanly)
+        settingsTab.tap()
+        let backupRow = app.descendants(matching: .any)["settings-backup-row"].firstMatch
+        XCTAssertTrue(backupRow.waitForExistence(timeout: 4), "Backup & Import row should exist")
+        backupRow.tap()
+
+        let chooseBtn = app.buttons["backup-choose-file-btn"]
+        XCTAssertTrue(chooseBtn.waitForExistence(timeout: 4), "Choose file button should appear in backup sheet")
+        XCTAssertTrue(chooseBtn.isHittable, "Choose file button must be hittable inside sheet")
+        chooseBtn.tap()
+        RunLoop.current.run(until: Date().addingTimeInterval(1.5))
+
+        // Dismiss system Files picker (Cancel button or relaunch cleanly)
+        let cancelPicker = app.buttons["Cancel"].firstMatch
+        if cancelPicker.waitForExistence(timeout: 3) {
+            cancelPicker.tap()
+            if app.buttons["Done"].firstMatch.waitForExistence(timeout: 2) {
+                app.buttons["Done"].firstMatch.tap()
+            }
+        } else {
+            app.terminate()
+            app.launch()
+        }
+
+        // QA-08 Config check: Default Reader Navigation = Swipe + Tap Zones
+        XCTAssertTrue(app.buttons["tab-settings"].waitForExistence(timeout: 6))
+        app.buttons["tab-settings"].tap()
+        let readerRow = app.descendants(matching: .any)["settings-reader-row"].firstMatch
+        XCTAssertTrue(readerRow.waitForExistence(timeout: 4))
+        readerRow.tap()
+        XCTAssertTrue(app.staticTexts["Swipe + Tap Zones"].firstMatch.waitForExistence(timeout: 4), "Reader should default to Swipe + Tap Zones")
+        app.buttons["Done"].firstMatch.tap()
+
+        // QA-03 & QA-04: Browse Sources -> Add Custom Repo -> Search Tabs
+        app.buttons["tab-browse"].tap()
+        let sourcesSeg = app.buttons["browse-sources-tab"]
+        XCTAssertTrue(sourcesSeg.waitForExistence(timeout: 4))
+        sourcesSeg.tap()
+
+        app.buttons["sources-add-btn"].tap()
+        let nameField = app.textFields["repo-name-input"]
+        XCTAssertTrue(nameField.waitForExistence(timeout: 4))
+        nameField.tap()
+        nameField.typeText("QA Mirror")
+
+        let urlField = app.textFields["repo-url-input"]
+        urlField.tap()
+        urlField.typeText("https://qa.example/index.json")
+
+        app.buttons["repo-save-btn"].tap()
+        XCTAssertTrue(app.staticTexts["QA Mirror"].firstMatch.waitForExistence(timeout: 4), "Added source should render in Sources Hub")
+
+        app.buttons["sources-manage-btn"].tap()
+        XCTAssertTrue(app.navigationBars["Manage Sources"].waitForExistence(timeout: 4))
+        app.buttons["Done"].firstMatch.tap()
+
+        app.buttons["browse-search-tab"].tap()
+        XCTAssertTrue(app.buttons["search-filter-btn"].waitForExistence(timeout: 4))
+
+        // QA-05: Library -> Create Category -> Assign Manga -> Filter Category
+        app.buttons["tab-library"].tap()
+        let newCatBtn = app.buttons["lib-create-category-btn"]
+        XCTAssertTrue(newCatBtn.waitForExistence(timeout: 4))
+        newCatBtn.tap()
+
+        let catInput = app.textFields["lib-cat-input"]
+        XCTAssertTrue(catInput.waitForExistence(timeout: 4))
+        catInput.tap()
+        catInput.typeText("Sci-Fi QA")
+        app.buttons["lib-cat-create-btn"].tap()
+        app.buttons["Done"].firstMatch.tap()
+
+        // Open first manga card detail -> assign to Sci-Fi QA
+        let firstTitle = app.staticTexts["Ashen Crown"].firstMatch
+        XCTAssertTrue(firstTitle.waitForExistence(timeout: 4))
+        firstTitle.tap()
+
+        let detailCatsBtn = app.buttons["detail-categories-btn"]
+        XCTAssertTrue(detailCatsBtn.waitForExistence(timeout: 4))
+        detailCatsBtn.tap()
+
+        let catOption = app.buttons["Sci-Fi QA"].firstMatch
+        XCTAssertTrue(catOption.waitForExistence(timeout: 4))
+        catOption.tap()
+        app.buttons["assign-cat-save-btn"].tap()
+
+        // QA-08: Open Reader -> Verify Horizontal Swipe Turns Page & Mode Cycler Works
+        let continueBtn = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Continue reading'")).firstMatch
+        XCTAssertTrue(continueBtn.waitForExistence(timeout: 4))
+        continueBtn.tap()
+
+        let pageBadge = app.staticTexts["reader-page-indicator"]
+        XCTAssertTrue(pageBadge.waitForExistence(timeout: 4))
+        let initialPageLabel = pageBadge.label
+
+        // Default reading mode is Paged (RTL): swiping right advances to next page
+        app.swipeRight()
+        RunLoop.current.run(until: Date().addingTimeInterval(0.8))
+        if pageBadge.exists {
+            XCTAssertNotEqual(pageBadge.label, initialPageLabel, "Horizontal swipe should turn the page")
+        }
+
+        // Open Reader Settings sheet and cycle Page Navigation
+        let readerSettings = app.buttons["reader-settings-btn"]
+        if readerSettings.waitForExistence(timeout: 3) {
+            readerSettings.tap()
+            let navRow = app.buttons["reader-nav-row"]
+            XCTAssertTrue(navRow.waitForExistence(timeout: 4))
+            navRow.tap()
+            XCTAssertTrue(app.staticTexts["Swipe Only"].waitForExistence(timeout: 4))
+        }
+    }
+}

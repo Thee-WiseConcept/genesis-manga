@@ -421,6 +421,24 @@ public final class DatabaseManager: Sendable {
         }
     }
 
+    public func setMangaCategories(mangaId: String, categoryIds: [String]) throws {
+        try dbQueue.write { db in
+            try db.execute(sql: "DELETE FROM category_manga WHERE mangaId = ?", arguments: [mangaId])
+            for catId in Set(categoryIds) {
+                try CategoryMangaRecord(categoryId: catId, mangaId: mangaId).save(db)
+            }
+        }
+    }
+
+    public func updatePreferredScanlator(mangaId: String, scanlator: String) throws {
+        try dbQueue.write { db in
+            try db.execute(
+                sql: "UPDATE manga SET preferredScanlator = ? WHERE id = ?",
+                arguments: [scanlator, mangaId]
+            )
+        }
+    }
+
     public func upsertManga(_ manga: MangaRecord, chapters: [ChapterRecord] = [], categoryIds: [String] = []) throws {
         try dbQueue.write { db in
             try manga.save(db)
@@ -516,9 +534,49 @@ public final class DatabaseManager: Sendable {
         }
     }
 
+    public func addSource(name: String, repoURL: String, runtime: String = "GenesisJS", language: String = "EN", isNSFW: Bool = false) throws -> SourceConfigRecord {
+        let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedURL = repoURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        let id = "src-custom-\(UUID().uuidString.prefix(8).lowercased())"
+        let hostLabel = URL(string: trimmedURL)?.host ?? trimmedURL
+        let rec = SourceConfigRecord(
+            id: id,
+            name: trimmedName.isEmpty ? hostLabel : trimmedName,
+            repoName: hostLabel.isEmpty ? "Custom Repo" : hostLabel,
+            language: language,
+            version: "1.0.0",
+            runtime: runtime,
+            baseUrl: trimmedURL,
+            isNSFW: isNSFW,
+            isMain: false,
+            isInstalled: true,
+            accentHex: "#FF3B5C"
+        )
+        try dbQueue.write { db in
+            try rec.save(db)
+        }
+        return rec
+    }
+
     public func setSourceInstalled(id: String, installed: Bool) throws {
         try dbQueue.write { db in
-            try db.execute(sql: "UPDATE source_config SET isInstalled = ?, isMain = CASE WHEN ? = 0 THEN 0 ELSE isMain END WHERE id = ?", arguments: [installed, installed, id])
+            try db.execute(
+                sql: "UPDATE source_config SET isInstalled = ?, isMain = CASE WHEN ? = 0 THEN 0 ELSE isMain END WHERE id = ?",
+                arguments: [installed, installed, id]
+            )
+            // Ensure an installed source stays pinned as Main if the previous Main was removed
+            if !installed {
+                let hasMain = try Bool.fetchOne(
+                    db,
+                    sql: "SELECT EXISTS(SELECT 1 FROM source_config WHERE isInstalled = 1 AND isMain = 1)"
+                ) ?? false
+                if !hasMain, let nextId = try String.fetchOne(
+                    db,
+                    sql: "SELECT id FROM source_config WHERE isInstalled = 1 ORDER BY name ASC LIMIT 1"
+                ) {
+                    try db.execute(sql: "UPDATE source_config SET isMain = 1 WHERE id = ?", arguments: [nextId])
+                }
+            }
         }
     }
 }

@@ -48,7 +48,23 @@ public final class AppStore {
         didSet { UserDefaults.standard.set(readerRotation.rawValue, forKey: "genesis.readerRotation") }
     }
     public var readerTapZones: Bool {
-        didSet { UserDefaults.standard.set(readerTapZones, forKey: "genesis.readerTapZones") }
+        didSet {
+            UserDefaults.standard.set(readerTapZones, forKey: "genesis.readerTapZones")
+            if !readerTapZones && readerNavigationMode != .swipeOnly {
+                readerNavigationMode = .swipeOnly
+            } else if readerTapZones && readerNavigationMode == .swipeOnly {
+                readerNavigationMode = .swipeAndTap
+            }
+        }
+    }
+    public var readerNavigationMode: ReaderNavigationMode {
+        didSet {
+            UserDefaults.standard.set(readerNavigationMode.rawValue, forKey: "genesis.readerNavMode")
+            let shouldTap = readerNavigationMode.allowsTapZones
+            if readerTapZones != shouldTap {
+                readerTapZones = shouldTap
+            }
+        }
     }
     public var readerBg: ReaderBackground {
         didSet { UserDefaults.standard.set(readerBg.rawValue, forKey: "genesis.readerBg") }
@@ -69,6 +85,8 @@ public final class AppStore {
     // Import Staging
     public var pendingBundle: ImportBundle?
     public var pendingPreview: ImportPreview?
+    public var isImportingBackup: Bool = false
+    public var importErrorMessage: String?
     public var toastMessage: String?
 
     public var palette: GenesisPalette { theme.palette }
@@ -92,14 +110,21 @@ public final class AppStore {
     public init() {
         let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
         let dbURL = docs.appendingPathComponent("genesis.sqlite")
+        let hasSeeded = UserDefaults.standard.bool(forKey: "genesis.hasSeededOnce")
         do {
             let manager = try DatabaseManager(path: dbURL.path)
-            try manager.seedDemoDataIfEmpty()
+            if !hasSeeded {
+                try manager.seedDemoDataIfEmpty()
+                UserDefaults.standard.set(true, forKey: "genesis.hasSeededOnce")
+            }
             self.db = manager
         } catch {
             // Fallback to in-memory database if disk path fails unexpectedly
             self.db = try! DatabaseManager.inMemory()
-            try? self.db.seedDemoDataIfEmpty()
+            if !hasSeeded {
+                try? self.db.seedDemoDataIfEmpty()
+                UserDefaults.standard.set(true, forKey: "genesis.hasSeededOnce")
+            }
         }
 
         self.theme = GenesisThemeID(rawValue: UserDefaults.standard.string(forKey: "genesis.theme") ?? "") ?? .crimson
@@ -111,10 +136,17 @@ public final class AppStore {
         }
         self.readerMode = ReadingMode(rawValue: UserDefaults.standard.string(forKey: "genesis.readerMode") ?? "") ?? .pagedRTL
         self.readerRotation = ReaderRotation(rawValue: UserDefaults.standard.string(forKey: "genesis.readerRotation") ?? "") ?? .followDevice
-        if UserDefaults.standard.object(forKey: "genesis.readerTapZones") != nil {
-            self.readerTapZones = UserDefaults.standard.bool(forKey: "genesis.readerTapZones")
+        let savedNav = ReaderNavigationMode(rawValue: UserDefaults.standard.string(forKey: "genesis.readerNavMode") ?? "")
+        if let savedNav {
+            self.readerNavigationMode = savedNav
+            self.readerTapZones = savedNav.allowsTapZones
+        } else if UserDefaults.standard.object(forKey: "genesis.readerTapZones") != nil {
+            let tap = UserDefaults.standard.bool(forKey: "genesis.readerTapZones")
+            self.readerTapZones = tap
+            self.readerNavigationMode = tap ? .swipeAndTap : .swipeOnly
         } else {
             self.readerTapZones = true
+            self.readerNavigationMode = .swipeAndTap
         }
         self.readerBg = ReaderBackground(rawValue: UserDefaults.standard.string(forKey: "genesis.readerBg") ?? "") ?? .black
         self.readerSidePadPercent = UserDefaults.standard.double(forKey: "genesis.readerSidePad")
@@ -240,6 +272,26 @@ public final class AppStore {
         }
     }
 
+    public func setCategories(for mangaId: String, categoryIds: [String]) {
+        do {
+            try db.setMangaCategories(mangaId: mangaId, categoryIds: categoryIds)
+            loadAll()
+            showToast("Updated library categories")
+        } catch {
+            showToast("Could not save categories.")
+        }
+    }
+
+    public func setPreferredScanlator(for mangaId: String, scanlator: String) {
+        do {
+            try db.updatePreferredScanlator(mangaId: mangaId, scanlator: scanlator)
+            loadAll()
+            showToast("Scanlation group set to \(scanlator)")
+        } catch {
+            showToast("Could not update scanlation group.")
+        }
+    }
+
     public func pinMainSource(_ id: String) {
         do {
             try db.pinMainSource(id: id)
@@ -252,6 +304,21 @@ public final class AppStore {
         }
     }
 
+    public func addCustomSource(name: String, url: String) {
+        let cleanURL = url.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanURL.isEmpty else {
+            showToast("Enter a repository URL.")
+            return
+        }
+        do {
+            let added = try db.addSource(name: name, repoURL: cleanURL)
+            loadAll()
+            showToast("Added \"\(added.name)\"")
+        } catch {
+            showToast("Could not add source.")
+        }
+    }
+
     public func removeSource(_ id: String) {
         do {
             try db.setSourceInstalled(id: id, installed: false)
@@ -259,6 +326,16 @@ public final class AppStore {
             showToast("Removed source")
         } catch {
             showToast("Could not remove source.")
+        }
+    }
+
+    public func restoreSource(_ id: String) {
+        do {
+            try db.setSourceInstalled(id: id, installed: true)
+            loadAll()
+            showToast("Restored source")
+        } catch {
+            showToast("Could not restore source.")
         }
     }
 
@@ -281,15 +358,45 @@ public final class AppStore {
 
     public func stageBackupImport(from url: URL) {
         let secured = url.startAccessingSecurityScopedResource()
-        defer { if secured { url.stopAccessingSecurityScopedResource() } }
-
+        let tempURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("genesis-import-\(UUID().uuidString)-\(url.lastPathComponent)")
         do {
-            let bundle = try importer.parse(url: url)
-            let preview = try importer.previewImport(bundle: bundle, against: db)
-            pendingBundle = bundle
-            pendingPreview = preview
+            if FileManager.default.fileExists(atPath: tempURL.path) {
+                try FileManager.default.removeItem(at: tempURL)
+            }
+            try FileManager.default.copyItem(at: url, to: tempURL)
         } catch {
+            if secured { url.stopAccessingSecurityScopedResource() }
+            importErrorMessage = "Could not read file: \(error.localizedDescription)"
             showToast("Import error: \(error.localizedDescription)")
+            return
+        }
+        if secured { url.stopAccessingSecurityScopedResource() }
+
+        isImportingBackup = true
+        importErrorMessage = nil
+        pendingBundle = nil
+        pendingPreview = nil
+        let database = self.db
+
+        Task.detached(priority: .userInitiated) {
+            defer { try? FileManager.default.removeItem(at: tempURL) }
+            do {
+                let svc = BackupImportService()
+                let bundle = try svc.parse(url: tempURL)
+                let preview = try svc.previewImport(bundle: bundle, against: database)
+                await MainActor.run {
+                    self.pendingBundle = bundle
+                    self.pendingPreview = preview
+                    self.isImportingBackup = false
+                }
+            } catch {
+                await MainActor.run {
+                    self.importErrorMessage = error.localizedDescription
+                    self.isImportingBackup = false
+                    self.showToast("Import error: \(error.localizedDescription)")
+                }
+            }
         }
     }
 
@@ -360,6 +467,7 @@ public final class AppStore {
     public func clearAllDataAndReseed(seedDemo: Bool) {
         do {
             try db.clearAllData()
+            UserDefaults.standard.set(true, forKey: "genesis.hasSeededOnce")
             if seedDemo {
                 try db.seedDemoDataIfEmpty()
                 showToast("Demo library restored")

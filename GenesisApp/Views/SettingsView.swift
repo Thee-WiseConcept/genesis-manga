@@ -33,10 +33,12 @@ public struct SettingsView: View {
                     settingsRow(icon: "paintpalette", title: "Appearance", value: store.theme.displayName, palette: p) {
                         activeSheet = .appearance
                     }
+                    .accessibilityIdentifier("settings-appearance-row")
                     Divider().overlay(p.cardRim)
                     settingsRow(icon: "book", title: "Reader", value: store.readerMode.displayName, palette: p) {
                         activeSheet = .reader
                     }
+                    .accessibilityIdentifier("settings-reader-row")
                     Divider().overlay(p.cardRim)
                     settingsRow(icon: "globe", title: "Sources", value: "\(installedCount) repos", palette: p) {
                         store.browseSubTab = "sources"
@@ -71,6 +73,7 @@ public struct SettingsView: View {
                     settingsRow(icon: "square.and.arrow.down", title: "Backup & Import (.tmb / .eclipsebk)", value: "Ready", palette: p) {
                         activeSheet = .backup
                     }
+                    .accessibilityIdentifier("settings-backup-row")
                 }
                 .background(p.surface, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
                 .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).strokeBorder(p.cardRim, lineWidth: 1))
@@ -90,20 +93,6 @@ public struct SettingsView: View {
         .sheet(item: $activeSheet) { sheet in
             sheetContent(for: sheet, palette: p)
                 .presentationDetents(sheet == .backup ? [.large] : [.medium, .large])
-        }
-        .fileImporter(
-            isPresented: $showFileImporter,
-            allowedContentTypes: [
-                UTType(filenameExtension: "tmb") ?? .zip,
-                UTType(filenameExtension: "eclipsebk") ?? .zip,
-                .zip
-            ],
-            allowsMultipleSelection: false
-        ) { result in
-            if case .success(let urls) = result, let url = urls.first {
-                store.stageBackupImport(from: url)
-                activeSheet = .backup
-            }
         }
         .onChange(of: store.pendingPreview?.fileName) { _, newVal in
             if newVal != nil {
@@ -176,12 +165,16 @@ public struct SettingsView: View {
                                 Text(mode.displayName).tag(mode)
                             }
                         }
+                        Picker("Page Navigation", selection: $bindableStore.readerNavigationMode) {
+                            ForEach(ReaderNavigationMode.allCases) { nav in
+                                Text(nav.displayName).tag(nav)
+                            }
+                        }
                         Picker("Rotation", selection: $bindableStore.readerRotation) {
                             ForEach(ReaderRotation.allCases) { rot in
                                 Text(rot.displayName).tag(rot)
                             }
                         }
-                        Toggle("Tap Zones", isOn: $bindableStore.readerTapZones)
                     }
 
                 case .privacy:
@@ -203,6 +196,23 @@ public struct SettingsView: View {
                             showFileImporter = true
                         } label: {
                             Label("Choose .tmb or .eclipsebk File", systemImage: "doc.badge.plus")
+                        }
+                        .accessibilityIdentifier("backup-choose-file-btn")
+                        .disabled(store.isImportingBackup)
+
+                        if store.isImportingBackup {
+                            HStack(spacing: 12) {
+                                ProgressView()
+                                Text("Reading backup archive...")
+                                    .font(.footnote)
+                                    .foregroundStyle(p.textMuted)
+                            }
+                        }
+
+                        if let err = store.importErrorMessage {
+                            Text(err)
+                                .font(.footnote)
+                                .foregroundStyle(.red)
                         }
                     }
 
@@ -289,6 +299,27 @@ public struct SettingsView: View {
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Done") { activeSheet = nil }
+                }
+            }
+            .fileImporter(
+                isPresented: $showFileImporter,
+                allowedContentTypes: [
+                    .item,
+                    .data,
+                    .zip,
+                    UTType(filenameExtension: "tmb") ?? .item,
+                    UTType(filenameExtension: "eclipsebk") ?? .item
+                ],
+                allowsMultipleSelection: false
+            ) { result in
+                switch result {
+                case .success(let urls):
+                    if let url = urls.first {
+                        store.stageBackupImport(from: url)
+                    }
+                case .failure(let error):
+                    store.importErrorMessage = error.localizedDescription
+                    store.showToast("Could not open file: \(error.localizedDescription)")
                 }
             }
         }

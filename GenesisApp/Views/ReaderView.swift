@@ -15,7 +15,7 @@ public struct ReaderView: View {
     @State private var showModeModal = false
     @State private var isBookmarked = false
     @State private var cbzImagePaths: [String] = []
-    @State private var currentUIImage: UIImage?
+    @State private var cachedPageImages: [Int: UIImage] = [:]
     @State private var safariItem: WebURLItem?
 
     public init(manga: MangaRecord) {
@@ -40,53 +40,18 @@ public struct ReaderView: View {
         ZStack {
             backgroundColor.ignoresSafeArea()
 
-            // Edge-to-Edge Page Canvas (Real CBZ Image OR Illustrated Panel Canvas)
             GeometryReader { geo in
                 let padRatio = CGFloat(store.readerSidePadPercent / 100.0)
                 let sideInset = geo.size.width * padRatio
 
                 ZStack {
-                    if let uiImg = currentUIImage {
-                        Image(uiImage: uiImg)
-                            .resizable()
-                            .scaledToFit()
-                            .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    } else {
-                        vectorMangaPageCanvas(pageNumber: currentPage)
-                    }
+                    readerCanvas(size: geo.size)
+                        .padding(.horizontal, sideInset)
 
-                    // Tap Zones Overlay
-                    HStack(spacing: 0) {
-                        Color.clear
-                            .contentShape(Rectangle())
-                            .frame(width: geo.size.width * 0.28)
-                            .onTapGesture {
-                                if store.readerTapZones {
-                                    stepPage(delta: store.readerMode.isRightToLeft ? 1 : -1)
-                                } else {
-                                    hudVisible.toggle()
-                                }
-                            }
-
-                        Color.clear
-                            .contentShape(Rectangle())
-                            .onTapGesture {
-                                withAnimation(.easeInOut(duration: 0.18)) { hudVisible.toggle() }
-                            }
-
-                        Color.clear
-                            .contentShape(Rectangle())
-                            .frame(width: geo.size.width * 0.28)
-                            .onTapGesture {
-                                if store.readerTapZones {
-                                    stepPage(delta: store.readerMode.isRightToLeft ? -1 : 1)
-                                } else {
-                                    hudVisible.toggle()
-                                }
-                            }
+                    if !store.readerMode.isContinuousVertical && !isDimmed {
+                        horizontalOverlay(width: geo.size.width)
                     }
                 }
-                .padding(.horizontal, sideInset)
                 .blur(radius: isDimmed ? 5 : 0)
             }
             .ignoresSafeArea()
@@ -134,7 +99,7 @@ public struct ReaderView: View {
         .statusBarHidden(!hudVisible && !isDimmed)
         .onAppear { loadCBZIfNeeded() }
         .onChange(of: currentPage) { _, newPage in
-            loadCurrentCBZPage(index: newPage - 1)
+            preloadCBZNeighbors(around: newPage)
             store.saveReaderProgress(mangaId: manga.id, chapterNumber: currentChapterNumber, page: newPage, totalPages: totalPages)
         }
         .sheet(item: $safariItem) { item in
@@ -142,6 +107,98 @@ public struct ReaderView: View {
                 .ignoresSafeArea()
         }
     }
+
+    // MARK: - Swipe / Scroll / Tap Canvas
+
+    @ViewBuilder
+    private func readerCanvas(size: CGSize) -> some View {
+        if store.readerMode.isContinuousVertical {
+            ScrollViewReader { proxy in
+                ScrollView(.vertical, showsIndicators: false) {
+                    LazyVStack(spacing: store.readerMode == .webtoon ? 0 : 12) {
+                        ForEach(1...max(1, totalPages), id: \.self) { page in
+                            pageView(pageNumber: page)
+                                .frame(width: size.width, height: max(size.height * 0.92, 560))
+                                .id(page)
+                                .onAppear {
+                                    preloadCBZPage(number: page)
+                                    if currentPage != page {
+                                        currentPage = page
+                                    }
+                                }
+                        }
+                    }
+                }
+                .onTapGesture {
+                    withAnimation(.easeInOut(duration: 0.18)) { hudVisible.toggle() }
+                }
+                .onAppear {
+                    proxy.scrollTo(currentPage, anchor: .top)
+                }
+            }
+        } else if store.readerNavigationMode.allowsSwipe {
+            TabView(selection: $currentPage) {
+                ForEach(1...max(1, totalPages), id: \.self) { page in
+                    pageView(pageNumber: page)
+                        .tag(page)
+                        .onAppear { preloadCBZPage(number: page) }
+                }
+            }
+            .tabViewStyle(.page(indexDisplayMode: .never))
+            .environment(\.layoutDirection, store.readerMode.isRightToLeft ? .rightToLeft : .leftToRight)
+        } else {
+            // Tap-only mode locks horizontal swipe gestures
+            pageView(pageNumber: currentPage)
+        }
+    }
+
+    @ViewBuilder
+    private func horizontalOverlay(width: CGFloat) -> some View {
+        if store.readerNavigationMode.allowsTapZones {
+            HStack(spacing: 0) {
+                Color.clear
+                    .contentShape(Rectangle())
+                    .frame(width: width * 0.24)
+                    .onTapGesture {
+                        stepPage(delta: store.readerMode.isRightToLeft ? 1 : -1)
+                    }
+
+                Color.clear
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        withAnimation(.easeInOut(duration: 0.18)) { hudVisible.toggle() }
+                    }
+
+                Color.clear
+                    .contentShape(Rectangle())
+                    .frame(width: width * 0.24)
+                    .onTapGesture {
+                        stepPage(delta: store.readerMode.isRightToLeft ? -1 : 1)
+                    }
+            }
+        } else {
+            // Swipe-only mode: tapping anywhere toggles HUD without turning pages
+            Color.clear
+                .contentShape(Rectangle())
+                .onTapGesture {
+                    withAnimation(.easeInOut(duration: 0.18)) { hudVisible.toggle() }
+                }
+        }
+    }
+
+    @ViewBuilder
+    private func pageView(pageNumber: Int) -> some View {
+        if let uiImg = cachedPageImages[pageNumber] {
+            Image(uiImage: uiImg)
+                .resizable()
+                .scaledToFit()
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else {
+            vectorMangaPageCanvas(pageNumber: pageNumber)
+        }
+    }
+
+    // MARK: - Minimalist HUD
 
     private var topHUD: some View {
         HStack {
@@ -156,6 +213,7 @@ public struct ReaderView: View {
                     .background(Color(hex: "#18181E").opacity(0.80), in: Circle())
                     .overlay(Circle().strokeBorder(Color.white.opacity(0.18), lineWidth: 1))
             }
+            .accessibilityIdentifier("reader-back-btn")
 
             Spacer()
 
@@ -237,6 +295,7 @@ public struct ReaderView: View {
                     .padding(.horizontal, 10)
                     .padding(.vertical, 5)
                     .background(Color(hex: "#18181E").opacity(0.75), in: Capsule())
+                    .accessibilityIdentifier("reader-page-indicator")
 
                 Spacer()
 
@@ -252,9 +311,10 @@ public struct ReaderView: View {
                         .background(Color(hex: "#18181E").opacity(0.80), in: Circle())
                         .overlay(Circle().strokeBorder(Color.white.opacity(0.18), lineWidth: 1))
                 }
+                .accessibilityIdentifier("reader-settings-btn")
             }
 
-            // Minimalist Page Scrubber (NO reading mode buttons)
+            // Minimalist Page Scrubber
             HStack(spacing: 10) {
                 Button {
                     stepChapter(delta: -1)
@@ -305,6 +365,8 @@ public struct ReaderView: View {
         }
     }
 
+    // MARK: - Dimmed Settings Bottom Sheet & Mode Dialog
+
     private var settingsBottomSheet: some View {
         @Bindable var bindableStore = store
 
@@ -329,6 +391,25 @@ public struct ReaderView: View {
                 }
                 .foregroundStyle(.white)
             }
+            .accessibilityIdentifier("reader-mode-row")
+
+            Button {
+                let all = ReaderNavigationMode.allCases
+                let idx = all.firstIndex(of: store.readerNavigationMode) ?? 0
+                store.readerNavigationMode = all[(idx + 1) % all.count]
+            } label: {
+                HStack(spacing: 14) {
+                    Image(systemName: "hand.draw").frame(width: 22)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Page Navigation").font(.subheadline.weight(.semibold))
+                        Text(store.readerNavigationMode.displayName).font(.caption).foregroundStyle(.gray)
+                    }
+                    Spacer()
+                    Text("Cycle").font(.caption.weight(.semibold)).foregroundStyle(Color(hex: "#8B95FF"))
+                }
+                .foregroundStyle(.white)
+            }
+            .accessibilityIdentifier("reader-nav-row")
 
             Button {
                 let all = ReaderRotation.allCases
@@ -345,18 +426,6 @@ public struct ReaderView: View {
                 }
                 .foregroundStyle(.white)
             }
-
-            Toggle(isOn: $bindableStore.readerTapZones) {
-                HStack(spacing: 14) {
-                    Image(systemName: "hand.tap").frame(width: 22)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Tap zones").font(.subheadline.weight(.semibold))
-                        Text(store.readerTapZones ? "Enabled (left / right edges)" : "Disabled").font(.caption).foregroundStyle(.gray)
-                    }
-                }
-                .foregroundStyle(.white)
-            }
-            .tint(store.palette.action)
 
             Button {
                 let all = ReaderBackground.allCases
@@ -502,14 +571,14 @@ public struct ReaderView: View {
                 RoundedRectangle(cornerRadius: 8)
                     .fill(Color(hex: "#17171C"))
                     .frame(height: 180)
-                    .overlay(alignment: .topLeading) {
+                    .overlay(alignment: .bottomLeading) {
                         Text(manga.title.uppercased())
                             .font(.caption.weight(.black))
                             .padding(.horizontal, 14)
                             .padding(.vertical, 8)
                             .background(.white, in: Capsule())
                             .foregroundStyle(.black)
-                            .padding(18)
+                            .padding(16)
                     }
 
                 HStack(spacing: 10) {
@@ -543,6 +612,8 @@ public struct ReaderView: View {
             .padding(14)
         }
     }
+
+    // MARK: - Helpers & CBZ Page Caching
 
     private var chapterURLString: String {
         let base = manga.siteUrl.isEmpty ? "https://mangadex.org/title/\(manga.id)" : manga.siteUrl
@@ -580,18 +651,27 @@ public struct ReaderView: View {
         if let entries = try? store.archiveReader.sortedImageEntries(in: url), !entries.isEmpty {
             cbzImagePaths = entries
             totalPages = entries.count
-            loadCurrentCBZPage(index: min(entries.count - 1, max(0, currentPage - 1)))
+            preloadCBZNeighbors(around: currentPage)
         }
     }
 
-    private func loadCurrentCBZPage(index: Int) {
-        guard let path = manga.localArchivePath,
+    private func preloadCBZNeighbors(around page: Int) {
+        for p in max(1, page - 1)...min(totalPages, page + 1) {
+            preloadCBZPage(number: p)
+        }
+    }
+
+    private func preloadCBZPage(number page: Int) {
+        guard cachedPageImages[page] == nil,
+              let path = manga.localArchivePath,
               !path.isEmpty,
-              cbzImagePaths.indices.contains(index)
+              cbzImagePaths.indices.contains(page - 1)
         else { return }
-        let entryPath = cbzImagePaths[index]
-        if let data = try? store.archiveReader.extractPageData(entryPath: entryPath, from: URL(fileURLWithPath: path)) {
-            currentUIImage = UIImage(data: data)
+
+        let entryPath = cbzImagePaths[page - 1]
+        if let data = try? store.archiveReader.extractPageData(entryPath: entryPath, from: URL(fileURLWithPath: path)),
+           let img = UIImage(data: data) {
+            cachedPageImages[page] = img
         }
     }
 }
