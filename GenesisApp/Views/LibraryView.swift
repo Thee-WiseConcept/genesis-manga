@@ -303,7 +303,7 @@ public struct LibraryView: View {
                 .buttonStyle(.plain)
 
                 Button {
-                    assignManga = manga
+                    assignManga = item
                 } label: {
                     Image(systemName: "tag")
                         .font(.caption.weight(.semibold))
