@@ -266,6 +266,7 @@ public struct MangaDetailView: View {
                                     .foregroundStyle(p.actionText)
                             }
                             .padding(.vertical, 12)
+                            .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
                         Divider().overlay(p.cardRim)

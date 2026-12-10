@@ -375,6 +375,7 @@ public struct ReaderView: View {
                     Image(systemName: "chevron.right").font(.caption).foregroundStyle(.gray)
                 }
                 .foregroundStyle(.white)
+                .contentShape(Rectangle())
             }
             .accessibilityIdentifier("reader-mode-row")
 
@@ -393,6 +394,7 @@ public struct ReaderView: View {
                     Text("Cycle").font(.caption.weight(.semibold)).foregroundStyle(Color(hex: "#8B95FF"))
                 }
                 .foregroundStyle(.white)
+                .contentShape(Rectangle())
             }
             .accessibilityIdentifier("reader-nav-row")
 
@@ -410,6 +412,7 @@ public struct ReaderView: View {
                     Spacer()
                 }
                 .foregroundStyle(.white)
+                .contentShape(Rectangle())
             }
 
             Button {
@@ -426,6 +429,7 @@ public struct ReaderView: View {
                     Spacer()
                 }
                 .foregroundStyle(.white)
+                .contentShape(Rectangle())
             }
 
             VStack(alignment: .leading, spacing: 6) {
@@ -486,6 +490,7 @@ public struct ReaderView: View {
                     Spacer()
                 }
                 .foregroundStyle(.white)
+                .contentShape(Rectangle())
             }
             .padding(.bottom, 16)
         }
@@ -530,6 +535,7 @@ public struct ReaderView: View {
                         Image(systemName: "arrow.down.doc").font(.caption).foregroundStyle(.gray)
                     }
                     .padding(.vertical, 4)
+                    .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
             }

@@ -161,6 +161,7 @@ public struct RootTabView: View {
                             Capsule()
                                 .fill(isSelected ? p.text.opacity(0.12) : Color.clear)
                         )
+                        .contentShape(Capsule())
                 }
                 .buttonStyle(.plain)
                 .accessibilityIdentifier("tab-\(tab.rawValue)")

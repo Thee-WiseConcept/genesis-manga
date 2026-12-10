@@ -121,6 +121,7 @@ public struct SettingsView: View {
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 14)
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
     }
@@ -170,6 +171,7 @@ public struct SettingsView: View {
                                 Text(nav.displayName).tag(nav)
                             }
                         }
+                        .accessibilityIdentifier("settings-nav-picker")
                         Picker("Rotation", selection: $bindableStore.readerRotation) {
                             ForEach(ReaderRotation.allCases) { rot in
                                 Text(rot.displayName).tag(rot)

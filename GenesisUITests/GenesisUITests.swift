@@ -42,6 +42,7 @@ final class GenesisUITests: XCTestCase {
         let readerRow = app.descendants(matching: .any)["settings-reader-row"].firstMatch
         XCTAssertTrue(readerRow.waitForExistence(timeout: 4))
         readerRow.tap()
+        XCTAssertTrue(app.navigationBars["Reader"].waitForExistence(timeout: 4), "Reader settings sheet should open")
         let defaultNavPredicate = NSPredicate(format: "label CONTAINS[c] %@ OR value CONTAINS[c] %@", "Swipe + Tap Zones", "Swipe + Tap Zones")
         let defaultNavEl = app.descendants(matching: .any).matching(defaultNavPredicate).firstMatch
         XCTAssertTrue(defaultNavEl.waitForExistence(timeout: 4), "Reader should default to Swipe + Tap Zones")
