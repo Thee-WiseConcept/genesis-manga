@@ -244,15 +244,17 @@ struct GenesisCoreTests {
         let tmbQueue = try DatabaseQueue(path: dbPath.path)
         try tmbQueue.write { db in
             try db.execute(sql: """
-                CREATE TABLE Category (id INTEGER PRIMARY KEY, name TEXT, order_num INTEGER, is_default INTEGER);
-                CREATE TABLE Manga (id INTEGER PRIMARY KEY, url TEXT, title TEXT, artist TEXT, author TEXT, description TEXT, genre TEXT, status INTEGER, thumbnail_url TEXT, source INTEGER, in_library INTEGER, date_added INTEGER);
-                CREATE TABLE CategoryManga (id INTEGER PRIMARY KEY, category INTEGER, manga INTEGER);
-                CREATE TABLE Chapter (id INTEGER PRIMARY KEY, url TEXT, name TEXT, chapter_number REAL, scanlator TEXT, read INTEGER, bookmark INTEGER, last_page_read INTEGER, last_read_at INTEGER, source_order INTEGER, page_count INTEGER, manga INTEGER);
-                CREATE TABLE History (id INTEGER PRIMARY KEY, is_delete INTEGER, manga_id INTEGER, read_duration INTEGER);
-                CREATE TABLE Stats (id INTEGER PRIMARY KEY, is_delete INTEGER, day INTEGER, manga_id INTEGER, read_duration INTEGER);
+                CREATE TABLE Source (id BIGINT NOT NULL, name VARCHAR(128) NOT NULL, lang VARCHAR(32) NOT NULL, is_nsfw BOOLEAN DEFAULT 0 NOT NULL);
+                CREATE TABLE Category (id INTEGER PRIMARY KEY AUTOINCREMENT, name VARCHAR(64) NOT NULL, "order" INT DEFAULT 0 NOT NULL);
+                CREATE TABLE Manga (id INTEGER PRIMARY KEY AUTOINCREMENT, url VARCHAR(2048) NOT NULL, title VARCHAR(512) NOT NULL, author VARCHAR(512), artist VARCHAR(512), description TEXT, genre TEXT, status INT DEFAULT 0 NOT NULL, thumbnail_url VARCHAR(2048), in_library BOOLEAN DEFAULT 0 NOT NULL, in_library_at BIGINT DEFAULT 0 NOT NULL, source BIGINT NOT NULL, real_url VARCHAR(2048));
+                CREATE TABLE CategoryManga (id INTEGER PRIMARY KEY AUTOINCREMENT, category INT NOT NULL, manga INT NOT NULL);
+                CREATE TABLE Chapter (id INTEGER PRIMARY KEY AUTOINCREMENT, url VARCHAR(2048) NOT NULL, name VARCHAR(512) NOT NULL, date_upload BIGINT DEFAULT 0 NOT NULL, chapter_number SINGLE DEFAULT -1.0 NOT NULL, scanlator VARCHAR(128), read BOOLEAN DEFAULT 0 NOT NULL, bookmark BOOLEAN DEFAULT 0 NOT NULL, last_page_read INT DEFAULT 0 NOT NULL, last_read_at BIGINT DEFAULT 0 NOT NULL, source_order INT NOT NULL, page_count INT DEFAULT 24 NOT NULL, manga INT NOT NULL);
+                CREATE TABLE History (id INTEGER PRIMARY KEY AUTOINCREMENT, is_delete BOOLEAN DEFAULT 0 NOT NULL, manga_id INTEGER NOT NULL, read_duration INT DEFAULT 0 NOT NULL);
+                CREATE TABLE Stats (id INTEGER PRIMARY KEY AUTOINCREMENT, is_delete BOOLEAN DEFAULT 0 NOT NULL, day INTEGER NOT NULL, manga_id INTEGER NOT NULL, read_duration INT NOT NULL);
             """)
-            try db.execute(sql: "INSERT INTO Category (id, name, order_num, is_default) VALUES (1, 'Imported', 1, 0)")
-            try db.execute(sql: "INSERT INTO Manga (id, url, title, artist, author, description, genre, status, thumbnail_url, source, in_library, date_added) VALUES (10, '/m/10', 'Dual Saga', 'A', 'A', 'Desc', 'Action', 1, '', 2499283573021220255, 1, 1796800000)")
+            try db.execute(sql: "INSERT INTO Source (id, name, lang, is_nsfw) VALUES (101, 'DemoDex', 'en', 0)")
+            try db.execute(sql: "INSERT INTO Category (id, name, \"order\") VALUES (1, 'Imported', 1)")
+            try db.execute(sql: "INSERT INTO Manga (id, url, title, artist, author, description, genre, status, thumbnail_url, in_library, in_library_at, source, real_url) VALUES (10, '/m/10', 'Dual Saga', 'A', 'A', 'Desc', 'Action', 1, '', 1, 1796800000, 101, 'https://example.org/dual')")
             try db.execute(sql: "INSERT INTO CategoryManga (category, manga) VALUES (1, 10)")
             try db.execute(sql: "INSERT INTO Chapter (url, name, chapter_number, scanlator, read, bookmark, last_page_read, last_read_at, source_order, page_count, manga) VALUES ('/ch/10', 'Ch. 10', 10.0, 'TachiScans', 1, 0, 20, 1796820000, 0, 20, 10)")
         }

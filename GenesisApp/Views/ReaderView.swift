@@ -47,11 +47,8 @@ public struct ReaderView: View {
                 ZStack {
                     readerCanvas(size: geo.size)
                         .padding(.horizontal, sideInset)
-
-                    if !store.readerMode.isContinuousVertical && !isDimmed {
-                        horizontalOverlay(width: geo.size.width)
-                    }
                 }
+                .coordinateSpace(name: "readerCanvas")
                 .blur(radius: isDimmed ? 5 : 0)
             }
             .ignoresSafeArea()
@@ -140,6 +137,10 @@ public struct ReaderView: View {
             TabView(selection: $currentPage) {
                 ForEach(1...max(1, totalPages), id: \.self) { page in
                     pageView(pageNumber: page)
+                        .contentShape(Rectangle())
+                        .onTapGesture(coordinateSpace: .named("readerCanvas")) { location in
+                            handlePageTap(at: location, width: size.width)
+                        }
                         .tag(page)
                         .onAppear { preloadCBZPage(number: page) }
                 }
@@ -149,41 +150,25 @@ public struct ReaderView: View {
         } else {
             // Tap-only mode locks horizontal swipe gestures
             pageView(pageNumber: currentPage)
+                .contentShape(Rectangle())
+                .onTapGesture(coordinateSpace: .named("readerCanvas")) { location in
+                    handlePageTap(at: location, width: size.width)
+                }
         }
     }
 
-    @ViewBuilder
-    private func horizontalOverlay(width: CGFloat) -> some View {
+    private func handlePageTap(at location: CGPoint, width: CGFloat) {
+        guard !showSettingsSheet && !showModeModal else { return }
         if store.readerNavigationMode.allowsTapZones {
-            HStack(spacing: 0) {
-                Color.clear
-                    .contentShape(Rectangle())
-                    .frame(width: width * 0.24)
-                    .onTapGesture {
-                        stepPage(delta: store.readerMode.isRightToLeft ? 1 : -1)
-                    }
-
-                Color.clear
-                    .contentShape(Rectangle())
-                    .onTapGesture {
-                        withAnimation(.easeInOut(duration: 0.18)) { hudVisible.toggle() }
-                    }
-
-                Color.clear
-                    .contentShape(Rectangle())
-                    .frame(width: width * 0.24)
-                    .onTapGesture {
-                        stepPage(delta: store.readerMode.isRightToLeft ? -1 : 1)
-                    }
+            if location.x < width * 0.25 {
+                stepPage(delta: store.readerMode.isRightToLeft ? 1 : -1)
+                return
+            } else if location.x > width * 0.75 {
+                stepPage(delta: store.readerMode.isRightToLeft ? -1 : 1)
+                return
             }
-        } else {
-            // Swipe-only mode: tapping anywhere toggles HUD without turning pages
-            Color.clear
-                .contentShape(Rectangle())
-                .onTapGesture {
-                    withAnimation(.easeInOut(duration: 0.18)) { hudVisible.toggle() }
-                }
         }
+        withAnimation(.easeInOut(duration: 0.18)) { hudVisible.toggle() }
     }
 
     @ViewBuilder
@@ -630,7 +615,9 @@ public struct ReaderView: View {
     private func stepPage(delta: Int) {
         let next = currentPage + delta
         if next >= 1 && next <= totalPages {
-            currentPage = next
+            withAnimation(.easeInOut(duration: 0.2)) {
+                currentPage = next
+            }
         } else if next > totalPages {
             stepChapter(delta: 1)
         } else if next < 1 {
