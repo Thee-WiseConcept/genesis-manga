@@ -120,6 +120,32 @@ public final class AppStore {
         self.readerSidePadPercent = UserDefaults.standard.double(forKey: "genesis.readerSidePad")
 
         loadAll()
+
+        let args = CommandLine.arguments
+        if let idx = args.firstIndex(of: "--tab"), args.indices.contains(idx + 1) {
+            switch args[idx + 1] {
+            case "home":
+                activeTab = .home
+            case "library":
+                activeTab = .library
+            case "search":
+                activeTab = .browse
+                browseSubTab = "search"
+            case "sources":
+                activeTab = .browse
+                browseSubTab = "sources"
+            case "history":
+                activeTab = .history
+            case "settings":
+                activeTab = .settings
+            case "details":
+                detailManga = allManga.first
+            case "reader":
+                readerManga = allManga.first
+            default:
+                break
+            }
+        }
     }
 
     public func loadAll() {

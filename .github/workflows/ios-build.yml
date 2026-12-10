@@ -9,7 +9,7 @@ on:
 
 jobs:
   build-ios:
-    name: Test Core & Build Unsigned IPA
+    name: Test Core, Capture Simulator Screenshots & Build Unsigned IPA
     runs-on: macos-15
 
     steps:
@@ -34,12 +34,18 @@ jobs:
             -scheme Genesis \
             -configuration Release \
             -destination 'generic/platform=iOS' \
+            -clonedSourcePackagesDirPath build/SourcePackages \
             -derivedDataPath build/DerivedData \
             CODE_SIGN_IDENTITY="" \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGNING_ALLOWED=NO \
             AD_HOC_CODE_SIGNING_ALLOWED=YES \
             clean build
+
+      - name: Verify Info.plist includes UILaunchScreen
+        run: |
+          plutil -p build/DerivedData/Build/Products/Release-iphoneos/Genesis.app/Info.plist
+          plutil -p build/DerivedData/Build/Products/Release-iphoneos/Genesis.app/Info.plist | grep -q "UILaunchScreen"
 
       - name: Package Genesis-unsigned.ipa
         run: |
@@ -53,3 +59,49 @@ jobs:
           name: Genesis-unsigned-ipa
           path: build/Genesis-unsigned.ipa
           retention-days: 30
+
+      - name: Capture Real iOS Simulator Screenshots
+        run: |
+          set -euo pipefail
+          mkdir -p build/sim-screenshots
+          UDID=$(xcrun simctl list devices available -j | python3 -c '
+          import json, sys
+          data = json.load(sys.stdin)
+          candidates = []
+          for rt, devs in data.get("devices", {}).items():
+              if "iOS" not in rt: continue
+              for d in devs:
+                  if "iPhone" in d.get("name", "") and d.get("isAvailable"):
+                      candidates.append((rt, d["name"], d["udid"]))
+          preferred = [c for c in candidates if "16 Pro" in c[1] or "15 Pro" in c[1] or "16" in c[1]]
+          pick = preferred[0] if preferred else candidates[0]
+          print(pick[2])
+          ')
+          echo "Using iOS Simulator UDID: $UDID"
+
+          xcodebuild \
+            -project Genesis.xcodeproj \
+            -scheme Genesis \
+            -configuration Debug \
+            -destination "platform=iOS Simulator,id=$UDID" \
+            -clonedSourcePackagesDirPath build/SourcePackages \
+            -derivedDataPath build/SimDerivedData \
+            build
+
+          xcrun simctl boot "$UDID" || true
+          xcrun simctl bootstatus "$UDID" -b
+          xcrun simctl install "$UDID" build/SimDerivedData/Build/Products/Debug-iphonesimulator/Genesis.app
+
+          for tab in home library sources details reader settings; do
+            xcrun simctl terminate "$UDID" com.genesis.manga || true
+            xcrun simctl launch "$UDID" com.genesis.manga --tab "$tab"
+            sleep 2
+            xcrun simctl io "$UDID" screenshot "build/sim-screenshots/sim-${tab}.png"
+          done
+
+      - name: Upload Simulator Screenshots artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Genesis-sim-screenshots
+          path: build/sim-screenshots
+          retention-days: 14
