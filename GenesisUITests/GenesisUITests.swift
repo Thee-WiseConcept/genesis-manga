@@ -42,7 +42,9 @@ final class GenesisUITests: XCTestCase {
         let readerRow = app.descendants(matching: .any)["settings-reader-row"].firstMatch
         XCTAssertTrue(readerRow.waitForExistence(timeout: 4))
         readerRow.tap()
-        XCTAssertTrue(app.staticTexts["Swipe + Tap Zones"].firstMatch.waitForExistence(timeout: 4), "Reader should default to Swipe + Tap Zones")
+        let defaultNavPredicate = NSPredicate(format: "label CONTAINS[c] %@ OR value CONTAINS[c] %@", "Swipe + Tap Zones", "Swipe + Tap Zones")
+        let defaultNavEl = app.descendants(matching: .any).matching(defaultNavPredicate).firstMatch
+        XCTAssertTrue(defaultNavEl.waitForExistence(timeout: 4), "Reader should default to Swipe + Tap Zones")
         app.buttons["Done"].firstMatch.tap()
 
         // QA-03 & QA-04: Browse Sources -> Add Custom Repo -> Search Tabs
@@ -62,7 +64,8 @@ final class GenesisUITests: XCTestCase {
         urlField.typeText("https://qa.example/index.json")
 
         app.buttons["repo-save-btn"].tap()
-        XCTAssertTrue(app.staticTexts["QA Mirror"].firstMatch.waitForExistence(timeout: 4), "Added source should render in Sources Hub")
+        let addedSourcePredicate = NSPredicate(format: "label CONTAINS %@", "QA Mirror")
+        XCTAssertTrue(app.descendants(matching: .any).matching(addedSourcePredicate).firstMatch.waitForExistence(timeout: 4), "Added source should render in Sources Hub")
 
         app.buttons["sources-manage-btn"].tap()
         XCTAssertTrue(app.navigationBars["Manage Sources"].waitForExistence(timeout: 4))
@@ -84,18 +87,18 @@ final class GenesisUITests: XCTestCase {
         app.buttons["lib-cat-create-btn"].tap()
         app.buttons["Done"].firstMatch.tap()
 
-        // Open first manga card detail -> assign to Sci-Fi QA
-        let firstTitle = app.staticTexts["Ashen Crown"].firstMatch
-        XCTAssertTrue(firstTitle.waitForExistence(timeout: 4))
-        firstTitle.tap()
+        // Open Ashen Crown card detail -> assign to Sci-Fi QA
+        let firstCard = app.descendants(matching: .any)["library-card-ashen-crown"].firstMatch
+        XCTAssertTrue(firstCard.waitForExistence(timeout: 4), "Ashen Crown library card should appear")
+        firstCard.tap()
 
         let detailCatsBtn = app.buttons["detail-categories-btn"]
         XCTAssertTrue(detailCatsBtn.waitForExistence(timeout: 4))
         detailCatsBtn.tap()
 
-        let catOption = app.buttons["Sci-Fi QA"].firstMatch
-        XCTAssertTrue(catOption.waitForExistence(timeout: 4))
-        catOption.tap()
+        let catRow = app.descendants(matching: .any)["assign-cat-row-Sci-Fi QA"].firstMatch
+        XCTAssertTrue(catRow.waitForExistence(timeout: 4))
+        catRow.tap()
         app.buttons["assign-cat-save-btn"].tap()
 
         // QA-08: Open Reader -> Verify Horizontal Swipe Turns Page & Mode Cycler Works
@@ -103,25 +106,24 @@ final class GenesisUITests: XCTestCase {
         XCTAssertTrue(continueBtn.waitForExistence(timeout: 4))
         continueBtn.tap()
 
-        let pageBadge = app.staticTexts["reader-page-indicator"]
+        let pageBadge = app.staticTexts["reader-page-indicator"].firstMatch
         XCTAssertTrue(pageBadge.waitForExistence(timeout: 4))
         let initialPageLabel = pageBadge.label
 
         // Default reading mode is Paged (RTL): swiping right advances to next page
         app.swipeRight()
-        RunLoop.current.run(until: Date().addingTimeInterval(0.8))
-        if pageBadge.exists {
-            XCTAssertNotEqual(pageBadge.label, initialPageLabel, "Horizontal swipe should turn the page")
-        }
+        let pageChanged = NSPredicate(format: "label != %@", initialPageLabel)
+        expectation(for: pageChanged, evaluatedWith: pageBadge)
+        waitForExpectations(timeout: 3)
 
         // Open Reader Settings sheet and cycle Page Navigation
         let readerSettings = app.buttons["reader-settings-btn"]
-        if readerSettings.waitForExistence(timeout: 3) {
-            readerSettings.tap()
-            let navRow = app.buttons["reader-nav-row"]
-            XCTAssertTrue(navRow.waitForExistence(timeout: 4))
-            navRow.tap()
-            XCTAssertTrue(app.staticTexts["Swipe Only"].waitForExistence(timeout: 4))
-        }
+        XCTAssertTrue(readerSettings.waitForExistence(timeout: 3))
+        readerSettings.tap()
+        let navRow = app.buttons["reader-nav-row"].firstMatch
+        XCTAssertTrue(navRow.waitForExistence(timeout: 4))
+        navRow.tap()
+        let swipeOnlyPredicate = NSPredicate(format: "label CONTAINS[c] %@", "Swipe Only")
+        XCTAssertTrue(app.descendants(matching: .any).matching(swipeOnlyPredicate).firstMatch.waitForExistence(timeout: 4))
     }
 }

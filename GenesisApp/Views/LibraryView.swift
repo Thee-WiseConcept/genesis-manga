@@ -289,6 +289,7 @@ public struct LibraryView: View {
             }
             .contentShape(Rectangle())
             .onTapGesture { store.detailManga = item }
+            .accessibilityIdentifier("library-card-\(item.id)")
 
             VStack(spacing: 8) {
                 Button {

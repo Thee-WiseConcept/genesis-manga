@@ -63,6 +63,7 @@ public struct CategoryAssignSheet: View {
                                     Spacer()
                                 }
                             }
+                            .accessibilityIdentifier("assign-cat-row-\(cat.name)")
                         }
                     }
                 }
