@@ -139,7 +139,7 @@ final class GenesisUITests: XCTestCase {
             app.swipeUp()
         }
         XCTAssertTrue(chRow.waitForExistence(timeout: 4), "Chapter 54 row should appear")
-        chRow.press(forDuration: 0.6)
+        chRow.press(forDuration: 0.8)
         XCTAssertTrue(app.descendants(matching: .any)["detail-chapter-selection-bar"].firstMatch.waitForExistence(timeout: 4), "Holding a chapter should immediately enter multi-select with sticky bottom bar")
         app.buttons["detail-chapter-select-cancel-btn"].firstMatch.tap()
 

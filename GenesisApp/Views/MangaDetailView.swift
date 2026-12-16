@@ -549,6 +549,13 @@ public struct MangaDetailView: View {
                                 in: RoundedRectangle(cornerRadius: 10, style: .continuous)
                             )
                             .contentShape(Rectangle())
+                            .onLongPressGesture(minimumDuration: 0.30) {
+                                Haptics.chapterTurn()
+                                withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
+                                    isSelectingChapters = true
+                                    selectedChapterIds.insert(ch.id)
+                                }
+                            }
                             .onTapGesture {
                                 if isSelectingChapters {
                                     if isSelected {
@@ -559,13 +566,6 @@ public struct MangaDetailView: View {
                                     Haptics.selection()
                                 } else {
                                     store.openReader(for: manga, chapterNumber: ch.chapterNumber)
-                                }
-                            }
-                            .onLongPressGesture(minimumDuration: 0.35) {
-                                Haptics.chapterTurn()
-                                withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
-                                    isSelectingChapters = true
-                                    selectedChapterIds.insert(ch.id)
                                 }
                             }
                             .accessibilityIdentifier("detail-chapter-row-\(Int(ch.chapterNumber))")
@@ -583,6 +583,7 @@ public struct MangaDetailView: View {
                     .padding(.horizontal, 14)
                     .padding(.bottom, 86)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
+                    .zIndex(10)
             }
         }
         .animation(.spring(response: 0.28, dampingFraction: 0.86), value: isSelectingChapters)
@@ -759,6 +760,7 @@ public struct MangaDetailView: View {
                 .strokeBorder(p.action.opacity(0.45), lineWidth: 1)
         )
         .shadow(color: .black.opacity(0.42), radius: 16, y: 6)
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("detail-chapter-selection-bar")
     }
 }
