@@ -181,9 +181,9 @@ public final class DatabaseManager: Sendable {
                 CategoryRecord(id: "cat-cozy", name: "Cozy", sortOrder: 3),
                 CategoryRecord(id: "cat-ongoing", name: "Ongoing", sortOrder: 4)
             ]
-            for cat in categories { try cat.insert(db) }
+            for cat in categories { try cat.save(db) }
 
-            for src in BuiltInSources.all { try src.insert(db) }
+            for src in BuiltInSources.all { try src.save(db) }
 
             let manga: [MangaRecord] = [
                 MangaRecord(
