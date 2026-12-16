@@ -162,6 +162,7 @@ public struct MangaRecord: Codable, FetchableRecord, PersistableRecord, TableRec
     public var totalPages: Int
     public var totalMinutesRead: Double
     public var localArchivePath: String?
+    public var lastChapterNumber: Double?
 
     public init(
         id: String = UUID().uuidString,
@@ -189,7 +190,8 @@ public struct MangaRecord: Codable, FetchableRecord, PersistableRecord, TableRec
         currentPage: Int = 1,
         totalPages: Int = 24,
         totalMinutesRead: Double = 0,
-        localArchivePath: String? = nil
+        localArchivePath: String? = nil,
+        lastChapterNumber: Double? = nil
     ) {
         self.id = id
         self.sourceId = sourceId
@@ -217,6 +219,7 @@ public struct MangaRecord: Codable, FetchableRecord, PersistableRecord, TableRec
         self.totalPages = totalPages
         self.totalMinutesRead = totalMinutesRead
         self.localArchivePath = localArchivePath
+        self.lastChapterNumber = lastChapterNumber
     }
 
     public var genres: [String] {
@@ -252,6 +255,8 @@ public struct ChapterRecord: Codable, FetchableRecord, PersistableRecord, TableR
     public var lastPageRead: Int
     public var lastReadAt: Date?
     public var pageCount: Int
+    public var isDownloaded: Bool
+    public var localFolderPath: String?
 
     public init(
         id: String = UUID().uuidString,
@@ -266,7 +271,9 @@ public struct ChapterRecord: Codable, FetchableRecord, PersistableRecord, TableR
         isBookmarked: Bool = false,
         lastPageRead: Int = 1,
         lastReadAt: Date? = nil,
-        pageCount: Int = 24
+        pageCount: Int = 24,
+        isDownloaded: Bool = false,
+        localFolderPath: String? = nil
     ) {
         self.id = id
         self.mangaId = mangaId
@@ -281,6 +288,106 @@ public struct ChapterRecord: Codable, FetchableRecord, PersistableRecord, TableR
         self.lastPageRead = lastPageRead
         self.lastReadAt = lastReadAt
         self.pageCount = pageCount
+        self.isDownloaded = isDownloaded
+        self.localFolderPath = localFolderPath
+    }
+}
+
+public enum ReadingProgressStatus: String, Codable, Sendable, CaseIterable {
+    case finished = "Finished"
+    case caughtUp = "Caught Up"
+    case reading = "Reading"
+
+    public static func evaluate(manga: MangaRecord, chapters: [ChapterRecord]) -> ReadingProgressStatus? {
+        let hasStarted = manga.readChapters > 0
+            || manga.lastReadAt != nil
+            || manga.currentPage > 1
+            || manga.currentChapterNumber > 1
+            || chapters.contains(where: \.isRead)
+        guard hasStarted else { return nil }
+
+        let maxTranslated = chapters.map(\.chapterNumber).max() ?? Double(manga.totalChapters)
+        let highestCompletedPageCh = manga.currentPage >= max(1, manga.totalPages) ? manga.currentChapterNumber : 0
+        let highestReadChapter = max(
+            chapters.filter(\.isRead).map(\.chapterNumber).max() ?? 0,
+            highestCompletedPageCh,
+            Double(manga.readChapters)
+        )
+
+        let allChaptersRead: Bool
+        if !chapters.isEmpty {
+            allChaptersRead = chapters.allSatisfy(\.isRead)
+                || (maxTranslated > 0 && highestReadChapter >= maxTranslated - 0.001)
+        } else {
+            allChaptersRead = manga.totalChapters > 0 && Double(manga.readChapters) >= Double(manga.totalChapters)
+        }
+
+        if !allChaptersRead {
+            return .reading
+        }
+
+        let latestChapterName = chapters.max(by: { $0.chapterNumber < $1.chapterNumber })?.name.lowercased() ?? ""
+        let hasEndTag = latestChapterName.contains("[end]")
+            || latestChapterName.contains("(end)")
+            || latestChapterName.contains("final chapter")
+            || latestChapterName.contains("epilogue")
+            || latestChapterName.hasSuffix(" end")
+            || latestChapterName.hasSuffix(" - end")
+            || latestChapterName == "end"
+
+        let lowerStatus = manga.status.lowercased()
+        let isCompleted = lowerStatus.contains("complet") || lowerStatus.contains("finish")
+        let untranslatedGap: Bool
+        if let expectedLast = manga.lastChapterNumber, expectedLast > 0, maxTranslated > 0,
+           maxTranslated + 0.01 < expectedLast {
+            untranslatedGap = true
+        } else {
+            untranslatedGap = false
+        }
+
+        return ((isCompleted && !untranslatedGap) || hasEndTag) ? .finished : .caughtUp
+    }
+}
+
+public enum HomeGreeting {
+    public static func message(for date: Date = Date(), calendar: Calendar = .current) -> String {
+        let hour = calendar.component(.hour, from: date)
+        let dayOfYear = calendar.ordinality(of: .day, in: .year, for: date) ?? 1
+
+        let options: [String]
+        switch hour {
+        case 5..<9:
+            options = [
+                "Early morning read?",
+                "Fresh chapters await",
+                "Coffee & a chapter?"
+            ]
+        case 9..<12:
+            options = [
+                "Good morning, reader",
+                "Morning queue's ready",
+                "Start the day in panels"
+            ]
+        case 12..<17:
+            options = [
+                "Afternoon break?",
+                "Time for a quick chapter",
+                "Back into the story"
+            ]
+        case 17..<21:
+            options = [
+                "Evening unwind?",
+                "Tonight's reading queue",
+                "One more chapter?"
+            ]
+        default:
+            options = [
+                "Late night read?",
+                "Night owl session",
+                "Midnight chapter run"
+            ]
+        }
+        return options[abs(dayOfYear) % options.count]
     }
 }
 
@@ -472,6 +579,7 @@ public struct RemoteMangaSummary: Codable, Hashable, Sendable {
     public var coverUrl: String
     public var isNSFW: Bool
     public var referer: String?
+    public var lastChapterNumber: Double?
 
     public init(
         id: String,
@@ -487,7 +595,8 @@ public struct RemoteMangaSummary: Codable, Hashable, Sendable {
         status: String = "Ongoing",
         coverUrl: String = "",
         isNSFW: Bool = false,
-        referer: String? = nil
+        referer: String? = nil,
+        lastChapterNumber: Double? = nil
     ) {
         self.id = id
         self.sourceId = sourceId
@@ -503,6 +612,7 @@ public struct RemoteMangaSummary: Codable, Hashable, Sendable {
         self.coverUrl = coverUrl
         self.isNSFW = isNSFW
         self.referer = referer
+        self.lastChapterNumber = lastChapterNumber
     }
 
     public func toMangaRecord(inLibrary: Bool = false) -> MangaRecord {
@@ -527,7 +637,8 @@ public struct RemoteMangaSummary: Codable, Hashable, Sendable {
             readChapters: 0,
             currentChapterNumber: 1,
             currentPage: 1,
-            totalPages: 24
+            totalPages: 24,
+            lastChapterNumber: lastChapterNumber
         )
     }
 }

@@ -135,6 +135,26 @@ public final class DatabaseManager: Sendable {
                 try src.save(db)
             }
         }
+
+        migrator.registerMigration("v4_downloads_and_sources_v21") { db in
+            try db.alter(table: "manga") { t in
+                t.add(column: "lastChapterNumber", .double)
+            }
+            try db.alter(table: "chapter") { t in
+                t.add(column: "isDownloaded", .boolean).notNull().defaults(to: false)
+                t.add(column: "localFolderPath", .text)
+            }
+            for var src in BuiltInSources.all {
+                if let existing = try SourceConfigRecord.fetchOne(db, key: src.id) {
+                    src.isMain = existing.isMain
+                    src.isInstalled = existing.isInstalled
+                    if !existing.repoUrl.isEmpty {
+                        src.repoUrl = existing.repoUrl
+                    }
+                    try src.save(db)
+                }
+            }
+        }
         try migrator.migrate(dbQueue)
     }
 
@@ -663,7 +683,9 @@ public final class DatabaseManager: Sendable {
                     isBookmarked: prev?.isBookmarked ?? false,
                     lastPageRead: prev?.lastPageRead ?? 1,
                     lastReadAt: prev?.lastReadAt,
-                    pageCount: max(1, remote.pageCount)
+                    pageCount: max(1, remote.pageCount),
+                    isDownloaded: prev?.isDownloaded ?? false,
+                    localFolderPath: prev?.localFolderPath
                 )
                 try record.save(db)
             }
@@ -672,6 +694,19 @@ public final class DatabaseManager: Sendable {
                 let count = try ChapterRecord.filter(Column("mangaId") == mangaId).fetchCount(db)
                 manga.totalChapters = max(manga.totalChapters, count)
                 try manga.update(db)
+            }
+        }
+    }
+
+    public func markChapterDownloaded(chapterId: String, localFolderPath: String?, pageCount: Int? = nil) throws {
+        try dbQueue.write { db in
+            if var ch = try ChapterRecord.fetchOne(db, key: chapterId) {
+                ch.isDownloaded = localFolderPath != nil
+                ch.localFolderPath = localFolderPath
+                if let pageCount, pageCount > 0 {
+                    ch.pageCount = pageCount
+                }
+                try ch.update(db)
             }
         }
     }

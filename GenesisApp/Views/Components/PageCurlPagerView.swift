@@ -75,6 +75,7 @@ public struct PageCurlPagerView<PageContent: View>: UIViewControllerRepresentabl
 
         let startPage = max(1, min(totalPages, currentPage))
         context.coordinator.displayedPage = startPage
+        context.coordinator.lastKnownTotalPages = totalPages
         let initialVC = context.coordinator.makePageController(for: startPage)
         controller.setViewControllers([initialVC], direction: .forward, animated: false)
         return controller
@@ -99,8 +100,8 @@ public struct PageCurlPagerView<PageContent: View>: UIViewControllerRepresentabl
         }
 
         let clamped = max(1, min(totalPages, currentPage))
-        if clamped != coord.displayedPage && !coord.isTransitioning {
-            let goingForward = clamped > coord.displayedPage
+        if (clamped != coord.displayedPage || coord.lastKnownTotalPages != totalPages) && !coord.isTransitioning {
+            let goingForward = clamped >= coord.displayedPage
             let direction: UIPageViewController.NavigationDirection
             if isRightToLeft {
                 direction = goingForward ? .reverse : .forward
@@ -108,8 +109,9 @@ public struct PageCurlPagerView<PageContent: View>: UIViewControllerRepresentabl
                 direction = goingForward ? .forward : .reverse
             }
             coord.displayedPage = clamped
+            coord.lastKnownTotalPages = totalPages
             let targetVC = coord.makePageController(for: clamped)
-            uiViewController.setViewControllers([targetVC], direction: direction, animated: true)
+            uiViewController.setViewControllers([targetVC], direction: direction, animated: false)
         } else if !coord.isTransitioning,
                   let activeVC = uiViewController.viewControllers?.first as? CurlPageHostingController,
                   activeVC.pageNumber == clamped {
@@ -144,6 +146,7 @@ public final class PageCurlCoordinator: NSObject, UIPageViewControllerDataSource
     var onPageChanged: (Int) -> Void
     var onTap: (CGPoint, CGFloat) -> Void
     var displayedPage: Int = 1
+    var lastKnownTotalPages: Int = 1
     var isTransitioning: Bool = false
 
     init(

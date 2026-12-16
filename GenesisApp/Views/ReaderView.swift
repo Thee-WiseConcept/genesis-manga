@@ -17,6 +17,8 @@ public struct ReaderView: View {
     @State private var cbzImagePaths: [String] = []
     @State private var cachedPageImages: [Int: UIImage] = [:]
     @State private var remotePages: [RemotePage] = []
+    @State private var offlineImageURLs: [URL] = []
+    @State private var failedPages: Set<Int> = []
     @State private var isLoadingRemote = false
     @State private var remoteError: String?
     @State private var safariItem: WebURLItem?
@@ -114,6 +116,8 @@ public struct ReaderView: View {
         }
         .onChange(of: currentChapterNumber) { _, _ in
             remotePages = []
+            offlineImageURLs = []
+            failedPages = []
             cachedPageImages = [:]
             Task { await loadRemoteChapterIfNeeded() }
         }
@@ -185,7 +189,7 @@ public struct ReaderView: View {
                 totalPages: max(1, totalPages),
                 isRightToLeft: store.readerMode.isRightToLeft,
                 allowsSwipe: store.readerNavigationMode.allowsSwipe,
-                contentVersion: cachedPageImages.count + (isLoadingRemote ? 1000 : 0) + (remoteError != nil ? 2000 : 0),
+                contentVersion: cachedPageImages.count + (totalPages * 100) + (failedPages.count * 10) + (offlineImageURLs.count * 50) + (isLoadingRemote ? 1000 : 0) + (remoteError != nil ? 2000 : 0),
                 backgroundColor: uiBackgroundColor,
                 onTap: { pt, width in handlePageTap(at: pt, width: width) }
             ) { page in
@@ -263,7 +267,7 @@ public struct ReaderView: View {
                 .scaleEffect(cropScale)
                 .clipped()
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-        } else if store.isLiveManga(manga) || !cbzImagePaths.isEmpty || isLoadingRemote || !remotePages.isEmpty || remoteError != nil {
+        } else if store.isLiveManga(manga) || !cbzImagePaths.isEmpty || !offlineImageURLs.isEmpty || isLoadingRemote || !remotePages.isEmpty || remoteError != nil {
             ZStack {
                 Color.black
                 if let err = remoteError {
@@ -291,6 +295,7 @@ public struct ReaderView: View {
                                     ) {
                                         cachedPageImages = [:]
                                         remoteError = nil
+                                        failedPages = []
                                         Task { await loadRemoteChapterIfNeeded() }
                                     }
                                 }
@@ -298,6 +303,18 @@ public struct ReaderView: View {
                             .font(.caption.weight(.bold))
                             .foregroundStyle(.white)
                         }
+                    }
+                } else if failedPages.contains(pageNumber) {
+                    VStack(spacing: 10) {
+                        Text("Page \(pageNumber) failed to load")
+                            .font(.caption)
+                            .foregroundStyle(.white.opacity(0.82))
+                        Button("Retry Page") {
+                            failedPages.remove(pageNumber)
+                            preloadRemotePage(number: pageNumber)
+                        }
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(store.palette.actionText)
                     }
                 } else {
                     ProgressView()
@@ -862,7 +879,24 @@ public struct ReaderView: View {
     }
 
     private func loadRemoteChapterIfNeeded() async {
-        guard cbzImagePaths.isEmpty, store.isLiveManga(manga) else { return }
+        guard cbzImagePaths.isEmpty else { return }
+        offlineImageURLs = []
+        failedPages = []
+
+        let matchingChapter = store.chapters(for: manga.id)
+            .first(where: { abs($0.chapterNumber - currentChapterNumber) < 0.001 })
+        if let ch = matchingChapter, ch.isDownloaded {
+            let localURLs = store.offlinePageURLs(for: ch)
+            if !localURLs.isEmpty {
+                offlineImageURLs = localURLs
+                totalPages = localURLs.count
+                if currentPage > totalPages { currentPage = 1 }
+                preloadRemoteNeighbors(around: currentPage)
+                return
+            }
+        }
+
+        guard store.isLiveManga(manga) else { return }
         isLoadingRemote = true
         remoteError = nil
         do {
@@ -895,26 +929,43 @@ public struct ReaderView: View {
     }
 
     private func preloadRemoteNeighbors(around page: Int) {
-        guard !remotePages.isEmpty else { return }
-        for p in max(1, page - 1)...min(remotePages.count, page + 1) {
+        let maxPages = max(remotePages.count, offlineImageURLs.count)
+        guard maxPages > 0 else { return }
+        for p in max(1, page - 1)...min(maxPages, page + 2) {
             preloadRemotePage(number: p)
         }
     }
 
     private func preloadRemotePage(number page: Int) {
-        guard cachedPageImages[page] == nil,
-              remotePages.indices.contains(page - 1)
-        else { return }
-        let remotePage = remotePages[page - 1]
-        guard let url = URL(string: remotePage.imageUrl) else { return }
+        guard cachedPageImages[page] == nil else { return }
 
+        if offlineImageURLs.indices.contains(page - 1) {
+            let localURL = offlineImageURLs[page - 1]
+            if let img = UIImage(contentsOfFile: localURL.path) {
+                cachedPageImages[page] = img
+            } else {
+                failedPages.insert(page)
+            }
+            return
+        }
+
+        guard remotePages.indices.contains(page - 1) else { return }
+        let remotePage = remotePages[page - 1]
+        guard let url = URL(string: remotePage.imageUrl) else {
+            failedPages.insert(page)
+            return
+        }
+
+        failedPages.remove(page)
         Task {
-            var req = URLRequest(url: url, timeoutInterval: 20)
+            var req = URLRequest(url: url, timeoutInterval: 25)
             SourceWebSession.shared.applySessionHeaders(to: &req)
+            req.setValue("image/webp,image/png,image/jpeg,image/*,*/*;q=0.8", forHTTPHeaderField: "Accept")
             for (k, v) in remotePage.headers {
                 req.setValue(v, forHTTPHeaderField: k)
             }
-            if let (data, resp) = try? await URLSession.shared.data(for: req) {
+            do {
+                let (data, resp) = try await URLSession.shared.data(for: req)
                 if let http = resp as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
                     let preview = String(data: data.prefix(8192), encoding: .utf8) ?? ""
                     if SourceWebSession.isInteractiveChallenge(
@@ -931,15 +982,23 @@ public struct ReaderView: View {
                             ) {
                                 cachedPageImages = [:]
                                 remoteError = nil
+                                failedPages = []
                                 preloadRemoteNeighbors(around: currentPage)
                             }
                         }
+                    } else {
+                        failedPages.insert(page)
                     }
                     return
                 }
                 if let img = UIImage(data: data) {
                     cachedPageImages[page] = img
+                    failedPages.remove(page)
+                } else {
+                    failedPages.insert(page)
                 }
+            } catch {
+                failedPages.insert(page)
             }
         }
     }

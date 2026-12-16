@@ -100,10 +100,14 @@ final class GenesisUITests: XCTestCase {
         app.buttons["lib-cat-create-btn"].tap()
         app.buttons["Done"].firstMatch.tap()
 
-        // Open Ashen Crown card detail -> assign to Sci-Fi QA
+        // Open Ashen Crown card detail -> verify header source/browser/download controls & assign to Sci-Fi QA
         let firstCard = app.descendants(matching: .any)["library-card-ashen-crown"].firstMatch
         XCTAssertTrue(firstCard.waitForExistence(timeout: 4), "Ashen Crown library card should appear")
         firstCard.tap()
+
+        XCTAssertTrue(app.descendants(matching: .any)["detail-source-badge"].firstMatch.waitForExistence(timeout: 4), "Manga detail header should show source badge")
+        XCTAssertTrue(app.buttons["detail-open-browser-btn"].firstMatch.waitForExistence(timeout: 4), "Manga detail header should show browser link button")
+        XCTAssertTrue(app.descendants(matching: .any)["detail-download-menu-btn"].firstMatch.waitForExistence(timeout: 4), "Manga detail header should show offline download menu")
 
         let detailCatsBtn = app.buttons["detail-categories-btn"]
         XCTAssertTrue(detailCatsBtn.waitForExistence(timeout: 4))

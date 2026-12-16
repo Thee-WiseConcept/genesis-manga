@@ -20,6 +20,7 @@ public final class AppStore {
     public let importer = BackupImportService()
     public let archiveReader = LocalArchiveReader()
     public let sourceEngine = SourceEngine()
+    public let downloadManager = OfflineDownloadManager()
 
     // Navigation & Sheets
     public var activeTab: RootTab = .home
@@ -116,6 +117,13 @@ public final class AppStore {
     public var chapterLoadError: String?
     public var availableSourceUpdates: [SourceUpdateCandidate] = []
     public var isCheckingSourceUpdates: Bool = false
+    public var downloadingChapterProgress: [String: Double] = [:]
+    public var homeTrendingManga: [MangaRecord] = []
+    public var isLoadingHomeTrending: Bool = false
+    private var homeTrendingSourceId: String?
+    public var browseCurrentPage: Int = 1
+    public var canLoadMoreBrowse: Bool = true
+    public var isLoadingMoreLiveFeed: Bool = false
 
     private static let demoMangaIds: Set<String> = [
         "ashen-crown", "tidebound", "neon-ronin", "moonlit-cafe", "spring-letter"
@@ -328,6 +336,31 @@ public final class AppStore {
         }
     }
 
+    public func addToLibrary(_ manga: MangaRecord, categoryIds: [String]) {
+        do {
+            var updated = allManga.first(where: { $0.id == manga.id }) ?? manga
+            updated.inLibrary = true
+            try db.upsertManga(updated, categoryIds: [])
+            try db.setMangaCategories(mangaId: updated.id, categoryIds: categoryIds)
+            loadAll()
+            Haptics.success()
+            showToast("Added \"\(updated.title)\" to Library")
+        } catch {
+            showToast("Could not add to library.")
+        }
+    }
+
+    public func readingStatus(for manga: MangaRecord) -> ReadingProgressStatus? {
+        let normalizedTitle = manga.title.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let local = allManga.first(where: { $0.id == manga.id })
+            ?? allManga.first(where: {
+                !$0.title.isEmpty && $0.title.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == normalizedTitle
+            })
+            ?? manga
+        let chs = chapters(for: local.id)
+        return ReadingProgressStatus.evaluate(manga: local, chapters: chs)
+    }
+
     public func setPreferredScanlator(for mangaId: String, scanlator: String) {
         do {
             try db.updatePreferredScanlator(mangaId: mangaId, scanlator: scanlator)
@@ -405,6 +438,8 @@ public final class AppStore {
     ) async {
         isLoadingLiveFeed = true
         liveFeedError = nil
+        browseCurrentPage = 1
+        canLoadMoreBrowse = true
         do {
             let provider = try sourceEngine.provider(for: source)
             let items = try await provider.fetchFeed(
@@ -425,6 +460,7 @@ public final class AppStore {
                 }
                 return summary.toMangaRecord(inLibrary: false)
             }
+            canLoadMoreBrowse = !items.isEmpty
             isLoadingLiveFeed = false
         } catch {
             liveFeedError = error.localizedDescription
@@ -433,6 +469,55 @@ public final class AppStore {
                 guard let self else { return }
                 Task {
                     await self.fetchLiveFeed(
+                        source: source,
+                        query: query,
+                        sort: sort,
+                        status: status,
+                        genre: genre
+                    )
+                }
+            }
+        }
+    }
+
+    public func loadMoreLiveFeed(
+        source: SourceConfigRecord,
+        query: String,
+        sort: SourceFeedSort,
+        status: String? = nil,
+        genre: String? = nil
+    ) async {
+        guard !isLoadingMoreLiveFeed, !isLoadingLiveFeed, canLoadMoreBrowse else { return }
+        isLoadingMoreLiveFeed = true
+        defer { isLoadingMoreLiveFeed = false }
+        let nextPage = browseCurrentPage + 1
+        do {
+            let provider = try sourceEngine.provider(for: source)
+            let items = try await provider.fetchFeed(
+                query: SourceSearchQuery(
+                    query: query,
+                    page: nextPage,
+                    sort: sort,
+                    includeNSFW: nsfwMode != .hide,
+                    status: status,
+                    genre: genre
+                )
+            )
+            let byID = Dictionary(uniqueKeysWithValues: allManga.map { ($0.id, $0) })
+            let existingIds = Set(liveSearchResults.map(\.id))
+            let newRecords = items.compactMap { summary -> MangaRecord? in
+                let candidateID = "\(summary.sourceId)::\(summary.id)"
+                guard !existingIds.contains(candidateID) else { return nil }
+                return byID[candidateID] ?? summary.toMangaRecord(inLibrary: false)
+            }
+            browseCurrentPage = nextPage
+            liveSearchResults.append(contentsOf: newRecords)
+            canLoadMoreBrowse = !newRecords.isEmpty
+        } catch {
+            _ = presentWebViewIfVerificationNeeded(error) { [weak self] in
+                guard let self else { return }
+                Task {
+                    await self.loadMoreLiveFeed(
                         source: source,
                         query: query,
                         sort: sort,
@@ -489,6 +574,123 @@ public final class AppStore {
         let chURL = match?.url ?? manga.url
         let chID = match?.id ?? "\(manga.id)-ch-\(Int(chapterNumber))"
         return try await provider.fetchPages(chapterUrl: chURL, chapterId: chID)
+    }
+
+    public func offlinePageURLs(for chapter: ChapterRecord) -> [URL] {
+        guard let relPath = chapter.localFolderPath, !relPath.isEmpty else { return [] }
+        let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        return downloadManager.downloadedPageURLs(relativeFolderPath: relPath, documentsDirectory: docs)
+    }
+
+    public func downloadChapter(_ chapter: ChapterRecord, for manga: MangaRecord) async {
+        guard downloadingChapterProgress[chapter.id] == nil else { return }
+        guard let src = sources.first(where: { $0.id == manga.sourceId }) else {
+            showToast("Missing source for \(manga.sourceName)")
+            return
+        }
+        downloadingChapterProgress[chapter.id] = 0.05
+        defer { downloadingChapterProgress.removeValue(forKey: chapter.id) }
+
+        do {
+            if !allManga.contains(where: { $0.id == manga.id }) {
+                try db.upsertManga(manga)
+            }
+            let provider = try sourceEngine.provider(for: src)
+            let pages = try await provider.fetchPages(chapterUrl: chapter.url, chapterId: chapter.id)
+            let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+            let chapterId = chapter.id
+            let relPath = try await downloadManager.downloadChapter(
+                mangaId: manga.id,
+                chapterId: chapterId,
+                sourceName: manga.sourceName,
+                pages: pages,
+                documentsDirectory: docs
+            ) { [weak self] done, total in
+                Task { @MainActor [weak self] in
+                    self?.downloadingChapterProgress[chapterId] = Double(done) / Double(max(1, total))
+                }
+            }
+            try db.markChapterDownloaded(chapterId: chapter.id, localFolderPath: relPath, pageCount: pages.count)
+            loadAll()
+            Haptics.success()
+            showToast("Downloaded \(chapter.name)")
+        } catch {
+            let prompted = presentWebViewIfVerificationNeeded(error) { [weak self] in
+                guard let self else { return }
+                Task { await self.downloadChapter(chapter, for: manga) }
+            }
+            if !prompted {
+                showToast("Download failed: \(error.localizedDescription)")
+            }
+        }
+    }
+
+    public func downloadChapters(_ targetChapters: [ChapterRecord], for manga: MangaRecord) async {
+        let pending = targetChapters.filter { !$0.isDownloaded }
+        guard !pending.isEmpty else {
+            showToast("All selected chapters are already downloaded")
+            return
+        }
+        for ch in pending {
+            await downloadChapter(ch, for: manga)
+        }
+    }
+
+    public func removeDownloadedChapter(_ chapter: ChapterRecord) {
+        if let relPath = chapter.localFolderPath, !relPath.isEmpty {
+            let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+            try? downloadManager.deleteDownloadedChapter(relativeFolderPath: relPath, documentsDirectory: docs)
+        }
+        try? db.markChapterDownloaded(chapterId: chapter.id, localFolderPath: nil)
+        loadAll()
+        Haptics.lightTap()
+        showToast("Removed offline copy of \(chapter.name)")
+    }
+
+    public func removeAllDownloads(for manga: MangaRecord) {
+        let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        let downloaded = chapters(for: manga.id).filter(\.isDownloaded)
+        for ch in downloaded {
+            if let relPath = ch.localFolderPath, !relPath.isEmpty {
+                try? downloadManager.deleteDownloadedChapter(relativeFolderPath: relPath, documentsDirectory: docs)
+            }
+            try? db.markChapterDownloaded(chapterId: ch.id, localFolderPath: nil)
+        }
+        loadAll()
+        Haptics.lightTap()
+        showToast("Cleared offline chapters for \(manga.title)")
+    }
+
+    public func loadHomeTrendingIfNeeded(force: Bool = false) async {
+        guard let src = mainSource, sourceEngine.canFetchLive(source: src) else {
+            homeTrendingManga = []
+            homeTrendingSourceId = nil
+            return
+        }
+        if !force && homeTrendingSourceId == src.id && !homeTrendingManga.isEmpty {
+            return
+        }
+        isLoadingHomeTrending = true
+        defer { isLoadingHomeTrending = false }
+        do {
+            let provider = try sourceEngine.provider(for: src)
+            let items = try await provider.fetchFeed(
+                query: SourceSearchQuery(
+                    query: "",
+                    page: 1,
+                    sort: .popular,
+                    includeNSFW: nsfwMode != .hide
+                )
+            )
+            let byID = Dictionary(uniqueKeysWithValues: allManga.map { ($0.id, $0) })
+            homeTrendingManga = items.prefix(12).map { summary in
+                let candidateID = "\(summary.sourceId)::\(summary.id)"
+                return byID[candidateID] ?? summary.toMangaRecord(inLibrary: false)
+            }
+            homeTrendingSourceId = src.id
+        } catch {
+            // Leave homeTrendingManga empty silently if offline
+        }
     }
 
     public func installRepoFromURL(_ urlString: String, fallbackName: String) async {

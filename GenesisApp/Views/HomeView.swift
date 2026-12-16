@@ -6,6 +6,20 @@ public struct HomeView: View {
 
     public init() {}
 
+    private static let dayFormatter: DateFormatter = {
+        let df = DateFormatter()
+        df.calendar = Calendar(identifier: .gregorian)
+        df.locale = Locale(identifier: "en_US_POSIX")
+        df.dateFormat = "yyyy-MM-dd"
+        return df
+    }()
+
+    private static let monthFormatter: DateFormatter = {
+        let df = DateFormatter()
+        df.dateFormat = "MMM"
+        return df
+    }()
+
     public var body: some View {
         let p = store.palette
         let hero = store.nowReadingManga ?? store.visibleManga.first
@@ -32,15 +46,37 @@ public struct HomeView: View {
                     activityBento(palette: p)
 
                     if !continueList.isEmpty {
-                        shelfSection(title: "Continue Reading", items: continueList, showDropBadge: false, palette: p)
+                        shelfSection(
+                            title: "Continue Reading",
+                            countLabel: "\(continueList.count) active",
+                            items: continueList,
+                            showDropBadge: false,
+                            palette: p
+                        )
                     }
 
                     if !updatesList.isEmpty {
-                        shelfSection(title: "Updates", items: updatesList, showDropBadge: true, palette: p)
+                        shelfSection(
+                            title: "Updates",
+                            countLabel: "\(updatesList.count) \(updatesList.count == 1 ? "title" : "titles")",
+                            items: updatesList,
+                            showDropBadge: true,
+                            palette: p
+                        )
+                    }
+
+                    if let favSrc = store.mainSource, store.sourceEngine.canFetchLive(source: favSrc) {
+                        trendingFromFavoriteSection(source: favSrc, palette: p)
                     }
 
                     if !staleList.isEmpty {
-                        shelfSection(title: "Haven't Read in a While", items: staleList, showDropBadge: false, palette: p)
+                        shelfSection(
+                            title: "Haven't Read in a While",
+                            countLabel: "\(staleList.count) \(staleList.count == 1 ? "title" : "titles")",
+                            items: staleList,
+                            showDropBadge: false,
+                            palette: p
+                        )
                     }
                 }
                 .padding(.horizontal, 16)
@@ -48,13 +84,16 @@ public struct HomeView: View {
             .padding(.bottom, 108)
         }
         .ignoresSafeArea(edges: .top)
+        .task(id: store.mainSource?.id) {
+            await store.loadHomeTrendingIfNeeded()
+        }
     }
 
     private func emptyHomeHero(palette p: GenesisPalette) -> some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack(alignment: .top) {
                 VStack(alignment: .leading, spacing: 3) {
-                    Text("Welcome to Genesis")
+                    Text(HomeGreeting.message())
                         .font(.system(size: 30, weight: .bold))
                         .foregroundStyle(p.text)
                     Text(Date.now.formatted(date: .complete, time: .omitted))
@@ -131,7 +170,7 @@ public struct HomeView: View {
             VStack(alignment: .leading, spacing: 18) {
                 HStack(alignment: .top) {
                     VStack(alignment: .leading, spacing: 3) {
-                        Text("Late night read?")
+                        Text(HomeGreeting.message())
                             .font(.system(size: 30, weight: .bold))
                             .foregroundStyle(.white)
                         Text(Date.now.formatted(date: .complete, time: .omitted))
@@ -245,10 +284,80 @@ public struct HomeView: View {
         .overlay(RoundedRectangle(cornerRadius: GenesisRadius.bento, style: .continuous).strokeBorder(p.cardRim, lineWidth: 1))
     }
 
+    // MARK: - Activity Heatmap & Consecutive Reading Streak
+
+    private func secondsByLocalDay() -> [String: Int] {
+        var map: [String: Int] = [:]
+        for session in store.sessions {
+            map[session.localDay, default: 0] += max(0, session.activeSeconds)
+        }
+        return map
+    }
+
+    private func currentStreakDays(secondsByDay: [String: Int]) -> Int {
+        let cal = Calendar(identifier: .gregorian)
+        let today = cal.startOfDay(for: Date())
+        let todayKey = Self.dayFormatter.string(from: today)
+        let yesterday = cal.date(byAdding: .day, value: -1, to: today) ?? today
+        let yesterdayKey = Self.dayFormatter.string(from: yesterday)
+
+        var cursor: Date
+        if (secondsByDay[todayKey] ?? 0) > 0 {
+            cursor = today
+        } else if (secondsByDay[yesterdayKey] ?? 0) > 0 {
+            cursor = yesterday
+        } else {
+            return 0
+        }
+
+        var streak = 0
+        for _ in 0..<3650 {
+            let key = Self.dayFormatter.string(from: cursor)
+            if (secondsByDay[key] ?? 0) > 0 {
+                streak += 1
+                guard let prev = cal.date(byAdding: .day, value: -1, to: cursor) else { break }
+                cursor = prev
+            } else {
+                break
+            }
+        }
+        return streak
+    }
+
+    private func heatLevel(forSeconds sec: Int) -> Int {
+        if sec <= 0 { return 0 }
+        if sec < 600 { return 1 }
+        if sec < 1800 { return 2 }
+        if sec < 3600 { return 3 }
+        return 4
+    }
+
     private func activityBento(palette p: GenesisPalette) -> some View {
-        let activeDays = Set(store.sessions.map(\.localDay)).count
-        let cells = (0..<65).map { idx in
-            store.sessions.isEmpty ? 0 : (idx * 7 + store.sessions.count) % 5
+        let weekCount = 14
+        let secondsMap = secondsByLocalDay()
+        let streak = currentStreakDays(secondsByDay: secondsMap)
+
+        var cal = Calendar(identifier: .gregorian)
+        cal.firstWeekday = 2 // Monday
+
+        let today = cal.startOfDay(for: Date())
+        let weekday = cal.component(.weekday, from: today) // 1=Sun, 2=Mon...7=Sat
+        let daysSinceMonday = (weekday + 5) % 7
+        let thisMonday = cal.date(byAdding: .day, value: -daysSinceMonday, to: today) ?? today
+        let startMonday = cal.date(byAdding: .weekOfYear, value: -(weekCount - 1), to: thisMonday) ?? thisMonday
+
+        let weekMondays: [Date] = (0..<weekCount).compactMap {
+            cal.date(byAdding: .weekOfYear, value: $0, to: startMonday)
+        }
+
+        var monthLabels: [String] = []
+        var lastMonth = -1
+        for monday in weekMondays {
+            let monthNum = cal.component(.month, from: monday)
+            if monthNum != lastMonth {
+                monthLabels.append(Self.monthFormatter.string(from: monday))
+                lastMonth = monthNum
+            }
         }
 
         return HStack(spacing: 10) {
@@ -256,14 +365,50 @@ public struct HomeView: View {
                 Haptics.selection()
                 store.activeTab = .history
             } label: {
-                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 3), count: 13), spacing: 3) {
-                    ForEach(0..<cells.count, id: \.self) { i in
-                        RoundedRectangle(cornerRadius: 2.5, style: .continuous)
-                            .fill(p.heatColor(level: cells[i]))
-                            .frame(height: 9)
+                VStack(alignment: .leading, spacing: 5) {
+                    HStack(alignment: .top, spacing: 6) {
+                        VStack(spacing: 2) {
+                            ForEach(0..<7, id: \.self) { row in
+                                let label = row == 0 ? "M" : (row == 2 ? "W" : (row == 4 ? "F" : ""))
+                                Text(label)
+                                    .font(.system(size: 8, weight: .bold))
+                                    .foregroundStyle(p.textSubtle)
+                                    .frame(width: 10, height: 8)
+                            }
+                        }
+
+                        HStack(spacing: 3) {
+                            ForEach(0..<weekMondays.count, id: \.self) { wIdx in
+                                VStack(spacing: 2) {
+                                    ForEach(0..<7, id: \.self) { dIdx in
+                                        let cellDate = cal.date(byAdding: .day, value: dIdx, to: weekMondays[wIdx]) ?? weekMondays[wIdx]
+                                        let isFuture = cellDate > today
+                                        let dayKey = Self.dayFormatter.string(from: cellDate)
+                                        let level = isFuture ? 0 : heatLevel(forSeconds: secondsMap[dayKey] ?? 0)
+                                        RoundedRectangle(cornerRadius: 2.2, style: .continuous)
+                                            .fill(p.heatColor(level: level).opacity(isFuture ? 0.35 : 1.0))
+                                            .frame(width: 8, height: 8)
+                                    }
+                                }
+                            }
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
                     }
+
+                    HStack {
+                        ForEach(Array(monthLabels.enumerated()), id: \.offset) { idx, mLabel in
+                            Text(mLabel)
+                                .font(.system(size: 9, weight: .semibold))
+                                .foregroundStyle(p.textSubtle)
+                            if idx < monthLabels.count - 1 {
+                                Spacer(minLength: 4)
+                            }
+                        }
+                    }
+                    .padding(.leading, 16)
                 }
-                .padding(12)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 10)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(p.surface, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
                 .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).strokeBorder(p.cardRim, lineWidth: 1))
@@ -274,32 +419,108 @@ public struct HomeView: View {
                 Haptics.selection()
                 store.activeTab = .history
             } label: {
-                HStack(spacing: 8) {
-                    Image(systemName: "flame.fill")
-                        .font(.title3)
-                        .foregroundStyle(p.actionText)
-                        .frame(width: 34, height: 34)
-                        .background(p.actionSoft, in: Circle())
-                    Text("\(activeDays)")
-                        .font(.system(size: 26, weight: .bold).monospacedDigit())
-                        .foregroundStyle(p.text)
+                VStack(spacing: 4) {
+                    HStack(spacing: 8) {
+                        Image(systemName: "flame.fill")
+                            .font(.title3)
+                            .foregroundStyle(p.actionText)
+                            .frame(width: 34, height: 34)
+                            .background(p.actionSoft, in: Circle())
+                        Text("\(streak)")
+                            .font(.system(size: 26, weight: .bold).monospacedDigit())
+                            .foregroundStyle(p.text)
+                    }
+                    Text("day streak")
+                        .font(.caption2.weight(.medium))
+                        .foregroundStyle(p.textMuted)
                 }
-                .padding(14)
-                .frame(width: 118)
+                .padding(12)
+                .frame(width: 112)
                 .frame(maxHeight: .infinity)
                 .background(p.surface, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
                 .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).strokeBorder(p.cardRim, lineWidth: 1))
             }
             .buttonStyle(.plain)
         }
-        .frame(height: 76)
+        .frame(height: 102)
     }
 
-    private func shelfSection(title: String, items: [MangaRecord], showDropBadge: Bool, palette p: GenesisPalette) -> some View {
+    private func trendingFromFavoriteSection(source: SourceConfigRecord, palette p: GenesisPalette) -> some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text(title)
-                .font(.title3.weight(.bold))
-                .foregroundStyle(p.text)
+            HStack {
+                Text("Trending on \(source.name)")
+                    .font(.title3.weight(.bold))
+                    .foregroundStyle(p.text)
+                Spacer()
+                if store.isLoadingHomeTrending {
+                    ProgressView().scaleEffect(0.75)
+                } else {
+                    Text("\(store.homeTrendingManga.count) titles")
+                        .font(.caption.weight(.semibold).monospacedDigit())
+                        .foregroundStyle(p.textMuted)
+                }
+            }
+
+            if store.homeTrendingManga.isEmpty && !store.isLoadingHomeTrending {
+                HStack {
+                    Text("Pull trending titles from \(source.name)")
+                        .font(.caption)
+                        .foregroundStyle(p.textMuted)
+                    Spacer()
+                    Button("Refresh") {
+                        Task { await store.loadHomeTrendingIfNeeded(force: true) }
+                    }
+                    .font(.caption.weight(.bold))
+                    .foregroundStyle(p.actionText)
+                }
+                .padding(12)
+                .background(p.surface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+            } else {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 12) {
+                        ForEach(store.homeTrendingManga) { item in
+                            Button {
+                                store.openRemoteManga(item)
+                            } label: {
+                                VStack(alignment: .leading, spacing: 6) {
+                                    CoverView(manga: item, blurred: store.isBlurred(item))
+                                        .frame(width: 112, height: 168)
+                                    Text(item.title)
+                                        .font(.footnote.weight(.semibold))
+                                        .foregroundStyle(p.text)
+                                        .lineLimit(1)
+                                        .blur(radius: store.isBlurred(item) ? 5 : 0)
+                                    Text(item.status)
+                                        .font(.caption2)
+                                        .foregroundStyle(p.textMuted)
+                                }
+                                .frame(width: 112, alignment: .leading)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func shelfSection(
+        title: String,
+        countLabel: String,
+        items: [MangaRecord],
+        showDropBadge: Bool,
+        palette p: GenesisPalette
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .firstTextBaseline) {
+                Text(title)
+                    .font(.title3.weight(.bold))
+                    .foregroundStyle(p.text)
+                Spacer()
+                Text(countLabel)
+                    .font(.caption.weight(.semibold).monospacedDigit())
+                    .foregroundStyle(p.textMuted)
+            }
 
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 12) {

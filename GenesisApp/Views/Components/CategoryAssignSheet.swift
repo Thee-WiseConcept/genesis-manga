@@ -6,12 +6,14 @@ public struct CategoryAssignSheet: View {
     @Environment(\.dismiss) private var dismiss
 
     public let manga: MangaRecord
+    public var addingToLibrary: Bool = false
 
     @State private var selectedIds: Set<String> = []
     @State private var newCategoryName = ""
 
-    public init(manga: MangaRecord) {
+    public init(manga: MangaRecord, addingToLibrary: Bool = false) {
         self.manga = manga
+        self.addingToLibrary = addingToLibrary
     }
 
     public var body: some View {
@@ -66,32 +68,50 @@ public struct CategoryAssignSheet: View {
                             .accessibilityIdentifier("assign-cat-row-\(cat.name)")
                         }
                     }
+
+                    if manga.inLibrary {
+                        Section {
+                            Button(role: .destructive) {
+                                store.toggleInLibrary(manga)
+                                dismiss()
+                            } label: {
+                                Label("Remove from Library", systemImage: "trash")
+                            }
+                        }
+                    }
                 }
                 .listStyle(.insetGrouped)
             }
-            .navigationTitle("Library Categories")
+            .navigationTitle(addingToLibrary && !manga.inLibrary ? "Add to Library" : "Library Categories")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancel") { dismiss() }
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Save") {
-                        if !manga.inLibrary && !selectedIds.isEmpty {
-                            store.toggleInLibrary(manga)
+                    Button(addingToLibrary && !manga.inLibrary ? "Add" : "Save") {
+                        if !manga.inLibrary {
+                            store.addToLibrary(manga, categoryIds: Array(selectedIds))
+                        } else {
+                            store.setCategories(for: manga.id, categoryIds: Array(selectedIds))
                         }
-                        store.setCategories(for: manga.id, categoryIds: Array(selectedIds))
                         dismiss()
                     }
                     .accessibilityIdentifier("assign-cat-save-btn")
                 }
             }
             .onAppear {
-                selectedIds = Set(
+                var initial = Set(
                     store.categoryLinks
                         .filter { $0.mangaId == manga.id }
                         .map(\.categoryId)
                 )
+                if addingToLibrary && !manga.inLibrary && initial.isEmpty {
+                    if let def = store.categories.first(where: \.isDefault) ?? store.categories.first {
+                        initial.insert(def.id)
+                    }
+                }
+                selectedIds = initial
             }
         }
     }

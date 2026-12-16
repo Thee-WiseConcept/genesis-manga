@@ -7,20 +7,23 @@ public enum BuiltInSources {
       name: "WeebCentral",
       baseUrl: "https://weebcentral.com",
       language: "EN",
-      version: "2.0.0",
+      version: "2.1.0",
       isNSFW: false,
 
       getPopular: function(page) {
-        return this._fetch(this.baseUrl + "/search/data?limit=24&sort=Popularity&order=Descending&display_mode=Full%20Display");
+        var offset = (Math.max(1, page || 1) - 1) * 24;
+        return this._fetch(this.baseUrl + "/search/data?limit=24&offset=" + offset + "&sort=Popularity&order=Descending&display_mode=Full%20Display");
       },
 
       getLatest: function(page) {
-        return this._fetch(this.baseUrl + "/search/data?limit=24&sort=Latest%20Updates&order=Descending&display_mode=Full%20Display");
+        var offset = (Math.max(1, page || 1) - 1) * 24;
+        return this._fetch(this.baseUrl + "/search/data?limit=24&offset=" + offset + "&sort=Latest%20Updates&order=Descending&display_mode=Full%20Display");
       },
 
       search: function(query, page) {
+        var offset = (Math.max(1, page || 1) - 1) * 24;
         var q = genesis.encodeURIComponent(query || "");
-        var url = this.baseUrl + "/search/data?limit=24&sort=Best%20Match&order=Descending&display_mode=Full%20Display&text=" + q;
+        var url = this.baseUrl + "/search/data?limit=24&offset=" + offset + "&sort=Best%20Match&order=Descending&display_mode=Full%20Display&text=" + q;
         return this._fetch(url);
       },
 
@@ -72,7 +75,7 @@ public enum BuiltInSources {
         for (var i = 0; i < hits.length; i++) {
           var path = hits[i][1];
           var label = genesis.stripTags(hits[i][2]) || ("Chapter " + (hits.length - i));
-          var numHits = label.match(/([0-9]+(?:\\\\.[0-9]+)?)/);
+          var numHits = label.match(/([0-9]+(?:\\.[0-9]+)?)/);
           out.push({
             id: path.replace("/chapters/", ""),
             url: this.baseUrl + path,
@@ -86,17 +89,30 @@ public enum BuiltInSources {
 
       getPages: function(chapterUrl, chapterId) {
         var base = chapterUrl && chapterUrl.indexOf("http") === 0 ? chapterUrl : (this.baseUrl + "/chapters/" + chapterId);
-        var imgFeed = base.replace(/\\/+$/, "") + "/images?is_prev=False&current_page=1&reading_style=long_strip";
-        var html = genesis.httpGet(imgFeed, { "Referer": base });
-        var hits = genesis.matchAll(html, '<img[^>]*src="(https://[^"]+)"');
+        var cleanBase = base.replace(/\\/+$/, "");
+        var imgFeed = cleanBase + "/images?is_prev=False&current_page=1&reading_style=long_strip";
+        var html = genesis.httpGet(imgFeed, { "Referer": cleanBase });
+        var tags = genesis.matchAll(html, "<img[^>]+>");
         var out = [];
-        for (var i = 0; i < hits.length; i++) {
-          var imgUrl = hits[i][1];
-          if (imgUrl.indexOf("/static/") !== -1) continue;
+        var seen = {};
+        for (var i = 0; i < tags.length; i++) {
+          var tag = tags[i][0];
+          var m = genesis.matchAll(tag, 'data-src="([^"]+)"');
+          if (!m.length) m = genesis.matchAll(tag, 'src="([^"]+)"');
+          if (!m.length) m = genesis.matchAll(tag, "data-src='([^']+)'");
+          if (!m.length) m = genesis.matchAll(tag, "src='([^']+)'");
+          if (!m.length) continue;
+          var imgUrl = m[0][1];
+          if (imgUrl.indexOf("//") === 0) imgUrl = "https:" + imgUrl;
+          else if (imgUrl.indexOf("/") === 0) imgUrl = this.baseUrl + imgUrl;
+          if (imgUrl.indexOf("http") !== 0) continue;
+          if (imgUrl.indexOf("/static/") !== -1 || imgUrl.indexOf("broken_image") !== -1 || imgUrl.indexOf("logo") !== -1) continue;
+          if (seen[imgUrl]) continue;
+          seen[imgUrl] = true;
           out.push({
             index: out.length + 1,
             imageUrl: imgUrl,
-            headers: { "Referer": this.baseUrl + "/" }
+            headers: { "Referer": cleanBase }
           });
         }
         return out;
@@ -110,21 +126,30 @@ public enum BuiltInSources {
       name: "MangaPill",
       baseUrl: "https://mangapill.com",
       language: "EN",
-      version: "2.0.0",
+      version: "2.1.0",
       isNSFW: false,
 
       getPopular: function(page) {
-        return this._parseGrid(this.baseUrl + "/mangas/new");
+        var all = this._parseGrid(this.baseUrl + "/mangas/new");
+        var p = Math.max(1, page || 1);
+        var start = (p - 1) * 25;
+        return all.slice(start, start + 25);
       },
 
       getLatest: function(page) {
-        return this._parseGrid(this.baseUrl + "/mangas/new");
+        var all = this._parseGrid(this.baseUrl + "/mangas/new");
+        var p = Math.max(1, page || 1);
+        var start = (p - 1) * 25;
+        return all.slice(start, start + 25);
       },
 
       search: function(query, page) {
         var q = genesis.encodeURIComponent(query || "");
         if (!q) return this.getPopular(page);
-        return this._parseGrid(this.baseUrl + "/search?q=" + q);
+        var all = this._parseGrid(this.baseUrl + "/search?q=" + q);
+        var p = Math.max(1, page || 1);
+        var start = (p - 1) * 25;
+        return all.slice(start, start + 25);
       },
 
       _parseGrid: function(url) {
@@ -165,7 +190,7 @@ public enum BuiltInSources {
           if (seen[path]) continue;
           seen[path] = true;
           var label = genesis.decodeHTML(hits[i][2]).trim() || ("Chapter " + (hits.length - i));
-          var numHits = label.match(/([0-9]+(?:\\\\.[0-9]+)?)/);
+          var numHits = label.match(/([0-9]+(?:\\.[0-9]+)?)/);
           out.push({
             id: path,
             url: this.baseUrl + path,
@@ -180,13 +205,25 @@ public enum BuiltInSources {
       getPages: function(chapterUrl, chapterId) {
         var target = chapterUrl && chapterUrl.indexOf("http") === 0 ? chapterUrl : (this.baseUrl + chapterId);
         var html = genesis.httpGet(target, { "Referer": this.baseUrl + "/" });
-        var hits = genesis.matchAll(html, '<img[^>]*data-src="(https://[^"]+)"');
+        var tags = genesis.matchAll(html, "<img[^>]+>");
         var out = [];
-        for (var i = 0; i < hits.length; i++) {
+        var seen = {};
+        for (var i = 0; i < tags.length; i++) {
+          var tag = tags[i][0];
+          var m = genesis.matchAll(tag, 'data-src="([^"]+)"');
+          if (!m.length) m = genesis.matchAll(tag, 'src="([^"]+)"');
+          if (!m.length) m = genesis.matchAll(tag, "data-src='([^']+)'");
+          if (!m.length) m = genesis.matchAll(tag, "src='([^']+)'");
+          if (!m.length) continue;
+          var imgUrl = m[0][1];
+          if (imgUrl.indexOf("http") !== 0) continue;
+          if (imgUrl.indexOf("/static/") !== -1 || imgUrl.indexOf("logo") !== -1 || imgUrl.indexOf("avatar") !== -1) continue;
+          if (seen[imgUrl]) continue;
+          seen[imgUrl] = true;
           out.push({
-            index: i + 1,
-            imageUrl: hits[i][1],
-            headers: { "Referer": this.baseUrl + "/" }
+            index: out.length + 1,
+            imageUrl: imgUrl,
+            headers: { "Referer": target }
           });
         }
         return out;
@@ -200,7 +237,7 @@ public enum BuiltInSources {
       name: "MangaKatana",
       baseUrl: "https://mangakatana.com",
       language: "EN",
-      version: "2.0.0",
+      version: "2.1.0",
       isNSFW: false,
 
       getPopular: function(page) {
@@ -214,7 +251,7 @@ public enum BuiltInSources {
       search: function(query, page) {
         var q = genesis.encodeURIComponent(query || "");
         if (!q) return this.getPopular(page);
-        return this._parseList(this.baseUrl + "/?search=" + q + "&search_by=book_name");
+        return this._parseList(this.baseUrl + "/?search=" + q + "&search_by=book_name&page=" + (page || 1));
       },
 
       _parseList: function(url) {
@@ -256,7 +293,7 @@ public enum BuiltInSources {
           if (seen[chUrl]) continue;
           seen[chUrl] = true;
           var label = genesis.decodeHTML(hits[i][2]).trim() || ("Chapter " + (hits.length - i));
-          var numHits = label.match(/([0-9]+(?:\\\\.[0-9]+)?)/);
+          var numHits = label.match(/([0-9]+(?:\\.[0-9]+)?)/);
           out.push({
             id: chUrl,
             url: chUrl,
@@ -270,14 +307,30 @@ public enum BuiltInSources {
 
       getPages: function(chapterUrl, chapterId) {
         var html = genesis.httpGet(chapterUrl, { "Referer": this.baseUrl + "/" });
-        var arrHits = genesis.matchAll(html, "var\\\\s+(?:thzq|ytaw|htnc)\\\\s*=\\\\s*\\\\[([^\\\\]]+)\\\\]");
-        if (!arrHits.length) return [];
-        var urlHits = genesis.matchAll(arrHits[0][1], "'(https://[^']+)'");
+        if (!html) return [];
+        var arrHits = genesis.matchAll(html, "var\\\\s+(?:thzq|ytaw|htnc|images)\\\\s*=\\\\s*\\\\[([^\\\\]]+)\\\\]");
+        var bestUrls = [];
+        for (var a = 0; a < arrHits.length; a++) {
+          var body = arrHits[a][1] || "";
+          var urlHits = genesis.matchAll(body, "'(https?://[^']+)'");
+          if (!urlHits.length) {
+            urlHits = genesis.matchAll(body, '"(https?://[^"]+)"');
+          }
+          var candidate = [];
+          for (var i = 0; i < urlHits.length; i++) {
+            var u = urlHits[i][1];
+            if (u.indexOf("coming_soon") !== -1) continue;
+            candidate.push(u);
+          }
+          if (candidate.length > bestUrls.length) {
+            bestUrls = candidate;
+          }
+        }
         var out = [];
-        for (var i = 0; i < urlHits.length; i++) {
+        for (var k = 0; k < bestUrls.length; k++) {
           out.push({
-            index: i + 1,
-            imageUrl: urlHits[i][1],
+            index: k + 1,
+            imageUrl: bestUrls[k],
             headers: { "Referer": this.baseUrl + "/" }
           });
         }
@@ -292,7 +345,7 @@ public enum BuiltInSources {
       name: "DynastyScans",
       baseUrl: "https://dynasty-scans.com",
       language: "EN",
-      version: "2.0.0",
+      version: "2.1.0",
       isNSFW: false,
 
       getPopular: function(page) {
@@ -304,9 +357,9 @@ public enum BuiltInSources {
         if (!raw) return [];
         var data = JSON.parse(raw);
         var chapters = data.chapters || [];
-        var out = [];
+        var all = [];
         var seen = {};
-        for (var i = 0; i < chapters.length && out.length < 25; i++) {
+        for (var i = 0; i < chapters.length; i++) {
           var ch = chapters[i];
           var seriesTag = null;
           var tags = ch.tags || [];
@@ -320,7 +373,7 @@ public enum BuiltInSources {
           var title = seriesTag ? seriesTag.name : ch.series;
           if (!slug || !title || seen[slug]) continue;
           seen[slug] = true;
-          out.push({
+          all.push({
             id: slug,
             url: this.baseUrl + "/series/" + slug + ".json",
             siteUrl: this.baseUrl + "/series/" + slug,
@@ -331,7 +384,9 @@ public enum BuiltInSources {
             genres: ["Yuri"]
           });
         }
-        return out;
+        var p = Math.max(1, page || 1);
+        var start = (p - 1) * 25;
+        return all.slice(start, start + 25);
       },
 
       search: function(query, page) {
@@ -380,7 +435,7 @@ public enum BuiltInSources {
           if (!t.permalink) continue;
           counter++;
           var label = t.title || ("Chapter " + (items.length - i));
-          var numHits = label.match(/([0-9]+(?:\\\\.[0-9]+)?)/);
+          var numHits = label.match(/([0-9]+(?:\\.[0-9]+)?)/);
           out.push({
             id: t.permalink,
             url: this.baseUrl + "/chapters/" + t.permalink + ".json",
@@ -418,7 +473,7 @@ public enum BuiltInSources {
             name: "MangaDex",
             repoName: "Official API v5",
             language: "EN",
-            version: "2.0.0",
+            version: "2.1.0",
             runtime: "MANGADEX",
             baseUrl: "https://mangadex.org",
             isNSFW: false,
@@ -431,7 +486,7 @@ public enum BuiltInSources {
             name: "WeebCentral",
             repoName: "Genesis Built-in JS",
             language: "EN",
-            version: "2.0.0",
+            version: "2.1.0",
             runtime: "GenesisJS",
             baseUrl: "https://weebcentral.com",
             isNSFW: false,
@@ -445,7 +500,7 @@ public enum BuiltInSources {
             name: "MangaPill",
             repoName: "Genesis Built-in JS",
             language: "EN",
-            version: "2.0.0",
+            version: "2.1.0",
             runtime: "GenesisJS",
             baseUrl: "https://mangapill.com",
             isNSFW: false,
@@ -459,7 +514,7 @@ public enum BuiltInSources {
             name: "MangaKatana",
             repoName: "Genesis Built-in JS",
             language: "EN",
-            version: "2.0.0",
+            version: "2.1.0",
             runtime: "GenesisJS",
             baseUrl: "https://mangakatana.com",
             isNSFW: false,
@@ -473,7 +528,7 @@ public enum BuiltInSources {
             name: "DynastyScans",
             repoName: "Genesis Built-in JS",
             language: "EN",
-            version: "2.0.0",
+            version: "2.1.0",
             runtime: "GenesisJS",
             baseUrl: "https://dynasty-scans.com",
             isNSFW: false,

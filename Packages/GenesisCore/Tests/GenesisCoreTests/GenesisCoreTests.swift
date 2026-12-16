@@ -1,5 +1,6 @@
 import Foundation
 import GRDB
+import JavaScriptCore
 import Testing
 import ZIPFoundation
 @testable import GenesisCore
@@ -506,12 +507,12 @@ struct GenesisCoreTests {
         let candidates = await engine.checkForUpdates(sources: outdatedList)
         let wcUpdate = candidates.first(where: { $0.sourceId == "src-weebcentral" })
         #expect(wcUpdate != nil)
-        #expect(wcUpdate?.latestVersion == "2.0.0")
+        #expect(wcUpdate?.latestVersion == "2.1.0")
 
         let updatedCount = try engine.applyUpdates(candidates, into: db)
         #expect(updatedCount >= 1)
         let refreshed = try db.fetchSources().first(where: { $0.id == "src-weebcentral" })
-        #expect(refreshed?.version == "2.0.0")
+        #expect(refreshed?.version == "2.1.0")
         #expect(refreshed?.scriptBody == BuiltInSources.weebCentralJS)
     }
 
@@ -568,5 +569,168 @@ struct GenesisCoreTests {
         #expect(req.httpShouldHandleCookies == true)
         #expect(!uaHeader.isEmpty)
         #expect(cookieHeader.contains("cf_clearance=test_token_123"))
+    }
+
+    @Test("Reading progress status evaluator handles Reading, Caught Up, untranslated gaps, and Finished")
+    func testReadingProgressStatusEvaluation() {
+        let unread = MangaRecord(
+            id: "s-unread",
+            sourceId: "src-mangadex",
+            sourceName: "MangaDex",
+            url: "u",
+            title: "Unread Title",
+            status: "Ongoing",
+            totalChapters: 10,
+            readChapters: 0,
+            currentChapterNumber: 1,
+            currentPage: 1
+        )
+        #expect(ReadingProgressStatus.evaluate(manga: unread, chapters: []) == nil)
+
+        var reading = unread
+        reading.readChapters = 3
+        reading.currentChapterNumber = 4
+        reading.currentPage = 5
+        #expect(ReadingProgressStatus.evaluate(manga: reading, chapters: []) == .reading)
+
+        let partialChs = (1...150).map { n in
+            ChapterRecord(
+                id: "gap-\(n)",
+                mangaId: "gap-manga",
+                url: "u",
+                name: "Ch. \(n)",
+                chapterNumber: Double(n),
+                isRead: true
+            )
+        }
+        let completedButUntranslated = MangaRecord(
+            id: "gap-manga",
+            sourceId: "src-mangadex",
+            sourceName: "MangaDex",
+            url: "u",
+            title: "Gap Series",
+            status: "Completed",
+            totalChapters: 150,
+            readChapters: 150,
+            currentChapterNumber: 150,
+            currentPage: 20,
+            totalPages: 20,
+            lastChapterNumber: 200
+        )
+        #expect(ReadingProgressStatus.evaluate(manga: completedButUntranslated, chapters: partialChs) == .caughtUp)
+
+        var completedMatched = completedButUntranslated
+        completedMatched.lastChapterNumber = 150
+        #expect(ReadingProgressStatus.evaluate(manga: completedMatched, chapters: partialChs) == .finished)
+
+        var ongoingWithEndTag = partialChs
+        ongoingWithEndTag[149].name = "Ch. 150 [End]"
+        var ongoingManga = completedButUntranslated
+        ongoingManga.status = "Ongoing"
+        ongoingManga.lastChapterNumber = nil
+        #expect(ReadingProgressStatus.evaluate(manga: ongoingManga, chapters: ongoingWithEndTag) == .finished)
+    }
+
+    @Test("HomeGreeting varies across times of day")
+    func testHomeGreetingTimeOfDay() {
+        let cal = Calendar(identifier: .gregorian)
+        func makeHour(_ h: Int) -> Date {
+            cal.date(from: DateComponents(year: 2026, month: 12, day: 16, hour: h, minute: 15))!
+        }
+        let morning = HomeGreeting.message(for: makeHour(7), calendar: cal)
+        let afternoon = HomeGreeting.message(for: makeHour(14), calendar: cal)
+        let evening = HomeGreeting.message(for: makeHour(19), calendar: cal)
+        let night = HomeGreeting.message(for: makeHour(23), calendar: cal)
+
+        #expect(!morning.isEmpty)
+        #expect(morning != afternoon)
+        #expect(afternoon != evening)
+        #expect(evening != night)
+    }
+
+    @Test("Offline download flags survive chapter sync and MangaKatana selects multi-page array")
+    func testOfflineDownloadPersistenceAndMangaKatanaMultiPageParser() throws {
+        let db = try DatabaseManager.inMemory()
+        let manga = MangaRecord(
+            id: "dl-test",
+            sourceId: "src-mangakatana",
+            sourceName: "MangaKatana",
+            url: "https://mangakatana.com/manga/test.1"
+        , title: "Download Test"
+        )
+        let ch = ChapterRecord(
+            id: "dl-ch-1",
+            mangaId: "dl-test",
+            url: "https://mangakatana.com/manga/test.1/c1",
+            name: "Chapter 1",
+            chapterNumber: 1
+        )
+        try db.upsertManga(manga, chapters: [ch])
+        try db.markChapterDownloaded(chapterId: "dl-ch-1", localFolderPath: "OfflineChapters/dl-test/dl-ch-1", pageCount: 3)
+
+        // Merging remote chapters should keep isDownloaded and localFolderPath intact
+        try db.mergeRemoteChapters(
+            mangaId: "dl-test",
+            remoteChapters: [
+                RemoteChapterSummary(id: "dl-ch-1", url: ch.url, name: "Chapter 1", chapterNumber: 1, pageCount: 3)
+            ]
+        )
+        let stored = try db.fetchChapters(mangaId: "dl-test").first
+        #expect(stored?.isDownloaded == true)
+        #expect(stored?.localFolderPath == "OfflineChapters/dl-test/dl-ch-1")
+
+        // Verify OfflineDownloadManager file lookup
+        let mgr = OfflineDownloadManager()
+        let tempRoot = FileManager.default.temporaryDirectory.appendingPathComponent("genesis-dl-test-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: tempRoot) }
+        let rel = mgr.relativeFolderPath(mangaId: "dl-test", chapterId: "dl-ch-1")
+        let folder = tempRoot.appendingPathComponent(rel, isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try Data([1]).write(to: folder.appendingPathComponent("0002.img"))
+        try Data([1]).write(to: folder.appendingPathComponent("0001.img"))
+        let files = mgr.downloadedPageURLs(relativeFolderPath: rel, documentsDirectory: tempRoot)
+        #expect(files.count == 2)
+        #expect(files.first?.lastPathComponent == "0001.img")
+
+        // Verify MangaKatana parser picks thzq (3 pages) over ytaw (1 coming_soon placeholder)
+        let mockHTML = "var ytaw=['https://mangakatana.com/imgs/coming_soon.jpg']; var thzq=['https://img.mk/1.jpg','https://img.mk/2.jpg','https://img.mk/3.jpg'];"
+        let harnessJS = """
+        var genesis = {
+          httpGet: function() { return \(String(reflecting: mockHTML)); },
+          matchAll: function(text, pattern) {
+            var re = new RegExp(pattern, 'g');
+            var out = [], m;
+            while ((m = re.exec(text)) !== null) {
+              out.push(Array.prototype.slice.call(m));
+            }
+            return out;
+          },
+          decodeHTML: function(t) { return t; },
+          stripTags: function(t) { return t; },
+          encodeURIComponent: function(t) { return encodeURIComponent(t); }
+        };
+        """
+        let provider = JavaScriptSourceProvider(
+            sourceConfig: SourceConfigRecord(
+                id: "src-mangakatana",
+                name: "MangaKatana",
+                repoName: "Test",
+                language: "EN",
+                version: "2.1.0",
+                runtime: "GenesisJS",
+                baseUrl: "https://mangakatana.com",
+                scriptBody: BuiltInSources.mangaKatanaJS
+            )
+        )
+        _ = provider
+        // Execute via JavaScriptCore with mocked HTML
+        let ctx = JSContext()!
+        ctx.evaluateScript(harnessJS)
+        ctx.evaluateScript(BuiltInSources.mangaKatanaJS)
+        let pagesVal = ctx.objectForKeyedSubscript("source")?.invokeMethod("getPages", withArguments: ["https://mangakatana.com/manga/test.1/c1", "c1"])
+        let arr = pagesVal?.toObject() as? [[String: Any]] ?? []
+        let firstURL = arr.first?["imageUrl"] as? String
+        #expect(arr.count == 3)
+        #expect(firstURL == "https://img.mk/1.jpg")
     }
 }

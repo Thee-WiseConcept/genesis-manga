@@ -337,6 +337,17 @@ public struct JavaScriptSourceProvider: MangaSourceProvider, Sendable {
                 let isNSFW = (item["isNSFW"] as? Bool) ?? cfg.isNSFW
                 if !query.includeNSFW && isNSFW { return nil }
 
+                let lastChapter: Double?
+                if let lc = item["lastChapter"] as? Double {
+                    lastChapter = lc
+                } else if let lcNum = item["lastChapter"] as? NSNumber {
+                    lastChapter = lcNum.doubleValue
+                } else if let lcStr = item["lastChapter"] as? String {
+                    lastChapter = Double(lcStr.trimmingCharacters(in: .whitespacesAndNewlines))
+                } else {
+                    lastChapter = nil
+                }
+
                 return RemoteMangaSummary(
                     id: rawID,
                     sourceId: cfg.id,
@@ -351,7 +362,8 @@ public struct JavaScriptSourceProvider: MangaSourceProvider, Sendable {
                     status: (item["status"] as? String) ?? "Ongoing",
                     coverUrl: (item["coverUrl"] as? String) ?? "",
                     isNSFW: isNSFW,
-                    referer: item["referer"] as? String
+                    referer: item["referer"] as? String,
+                    lastChapterNumber: lastChapter
                 )
             }
         }.value
@@ -657,6 +669,7 @@ public struct MangaDexSourceProvider: MangaSourceProvider, Sendable {
                 }
             }
             let coverUrl = coverFile.isEmpty ? "" : "https://uploads.mangadex.org/covers/\(id)/\(coverFile).256.jpg"
+            let lastChapter = (attrs["lastChapter"] as? String).flatMap { Double($0.trimmingCharacters(in: .whitespacesAndNewlines)) }
 
             return RemoteMangaSummary(
                 id: id,
@@ -672,7 +685,8 @@ public struct MangaDexSourceProvider: MangaSourceProvider, Sendable {
                 status: statusRaw.capitalized,
                 coverUrl: coverUrl,
                 isNSFW: isNSFW,
-                referer: "https://mangadex.org/"
+                referer: "https://mangadex.org/",
+                lastChapterNumber: lastChapter
             )
         }
     }

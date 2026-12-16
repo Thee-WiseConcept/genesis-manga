@@ -12,6 +12,7 @@ public struct MangaDetailView: View {
     @State private var filterBookmarkedOnly = false
     @State private var showTeamSheet = false
     @State private var showCategorySheet = false
+    @State private var addingToLibraryMode = false
 
     public init(manga: MangaRecord) {
         self.manga = manga
@@ -58,7 +59,7 @@ public struct MangaDetailView: View {
         ScrollView(.vertical, showsIndicators: false) {
             VStack(alignment: .leading, spacing: 14) {
                 // Top Back & Actions Bar
-                HStack {
+                HStack(spacing: 8) {
                     Button {
                         store.detailManga = nil
                     } label: {
@@ -69,6 +70,15 @@ public struct MangaDetailView: View {
                             .background(p.surface2, in: Circle())
                     }
                     .accessibilityIdentifier("detail-back-btn")
+
+                    Text(manga.sourceName)
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(p.textMuted)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .background(p.surface2, in: Capsule())
+                        .lineLimit(1)
+                        .accessibilityIdentifier("detail-source-badge")
 
                     Spacer()
 
@@ -82,6 +92,59 @@ public struct MangaDetailView: View {
                         .padding(.vertical, 7)
                         .background(p.surface2, in: Capsule())
                     }
+
+                    Button {
+                        let fallback = store.sources.first(where: { $0.id == manga.sourceId })?.baseUrl ?? ""
+                        let target = manga.siteUrl.isEmpty ? fallback : manga.siteUrl
+                        store.openSourceWebView(urlString: target, sourceName: manga.sourceName)
+                    } label: {
+                        Image(systemName: "safari")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(p.text)
+                            .frame(width: 38, height: 38)
+                            .background(p.surface2, in: Circle())
+                    }
+                    .accessibilityIdentifier("detail-open-browser-btn")
+
+                    let allChs = store.chapters(for: manga.id)
+                    let unreadChs = allChs.filter { !$0.isRead && !$0.isDownloaded }.sorted { $0.chapterNumber < $1.chapterNumber }
+                    let downloadedCount = allChs.filter(\.isDownloaded).count
+                    Menu {
+                        if store.isLiveManga(manga) {
+                            Button {
+                                let batch = Array(unreadChs.prefix(5))
+                                Task { await store.downloadChapters(batch, for: manga) }
+                            } label: {
+                                Label("Download Next 5 Unread", systemImage: "arrow.down.circle")
+                            }
+                            .disabled(unreadChs.isEmpty)
+
+                            Button {
+                                Task { await store.downloadChapters(unreadChs, for: manga) }
+                            } label: {
+                                Label("Download All Unread (\(unreadChs.count))", systemImage: "arrow.down.to.line.circle")
+                            }
+                            .disabled(unreadChs.isEmpty)
+
+                            if downloadedCount > 0 {
+                                Divider()
+                                Button(role: .destructive) {
+                                    store.removeAllDownloads(for: manga)
+                                } label: {
+                                    Label("Delete All Downloads (\(downloadedCount))", systemImage: "trash")
+                                }
+                            }
+                        } else {
+                            Text("Offline downloads are available for live source manga.")
+                        }
+                    } label: {
+                        Image(systemName: downloadedCount > 0 ? "arrow.down.circle.fill" : "arrow.down.circle")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(downloadedCount > 0 ? Color.green : p.text)
+                            .frame(width: 38, height: 38)
+                            .background(p.surface2, in: Circle())
+                    }
+                    .accessibilityIdentifier("detail-download-menu-btn")
 
                     Button {
                         showTeamSheet = true
@@ -105,6 +168,10 @@ public struct MangaDetailView: View {
                             .font(.title2.weight(.bold))
                             .foregroundStyle(p.text)
                             .blur(radius: blurred ? 5 : 0)
+
+                        if let progressStatus = store.readingStatus(for: manga) {
+                            ReadingStatusBadgeView(status: progressStatus)
+                        }
 
                         Text(manga.author)
                             .font(.subheadline)
@@ -135,17 +202,24 @@ public struct MangaDetailView: View {
                 // Action Strip (In Library | Categories | Web View)
                 HStack {
                     Button {
-                        store.toggleInLibrary(manga)
+                        if manga.inLibrary {
+                            store.toggleInLibrary(manga)
+                        } else {
+                            addingToLibraryMode = true
+                            showCategorySheet = true
+                        }
                     } label: {
-                        Label(manga.inLibrary ? "In Library" : "Add", systemImage: manga.inLibrary ? "heart.fill" : "heart")
+                        Label(manga.inLibrary ? "In Library" : "Add to Library", systemImage: manga.inLibrary ? "heart.fill" : "heart")
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(manga.inLibrary ? p.actionText : p.text)
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 6)
                             .contentShape(Rectangle())
                     }
+                    .accessibilityIdentifier("detail-add-library-btn")
 
                     Button {
+                        addingToLibraryMode = false
                         showCategorySheet = true
                     } label: {
                         let catCount = store.categories(for: manga.id).count
@@ -159,7 +233,11 @@ public struct MangaDetailView: View {
                     .accessibilityIdentifier("detail-categories-btn")
 
                     Button {
-                        store.openWebsite(manga.siteUrl.isEmpty ? "https://mangadex.org" : manga.siteUrl)
+                        let fallback = store.sources.first(where: { $0.id == manga.sourceId })?.baseUrl ?? "https://mangadex.org"
+                        store.openSourceWebView(
+                            urlString: manga.siteUrl.isEmpty ? fallback : manga.siteUrl,
+                            sourceName: manga.sourceName
+                        )
                     } label: {
                         Label("Web View", systemImage: "globe")
                             .font(.caption.weight(.semibold))
@@ -331,34 +409,70 @@ public struct MangaDetailView: View {
                 } else {
                     VStack(spacing: 0) {
                         ForEach(displayedChapters) { ch in
-                            Button {
-                                store.openReader(for: manga, chapterNumber: ch.chapterNumber)
-                            } label: {
-                                HStack {
-                                    VStack(alignment: .leading, spacing: 3) {
-                                        HStack(spacing: 6) {
-                                            Text(ch.name)
-                                                .font(.subheadline.weight(.semibold))
-                                                .foregroundStyle(ch.isRead ? p.textMuted : p.text)
-                                            if ch.isBookmarked {
-                                                Image(systemName: "bookmark.fill")
-                                                    .font(.caption2)
-                                                    .foregroundStyle(p.actionText)
+                            HStack(spacing: 10) {
+                                Button {
+                                    store.openReader(for: manga, chapterNumber: ch.chapterNumber)
+                                } label: {
+                                    HStack {
+                                        VStack(alignment: .leading, spacing: 3) {
+                                            HStack(spacing: 6) {
+                                                Text(ch.name)
+                                                    .font(.subheadline.weight(.semibold))
+                                                    .foregroundStyle(ch.isRead ? p.textMuted : p.text)
+                                                if ch.isBookmarked {
+                                                    Image(systemName: "bookmark.fill")
+                                                        .font(.caption2)
+                                                        .foregroundStyle(p.actionText)
+                                                }
                                             }
+                                            Text("\(ch.uploadedAt.formatted(date: .abbreviated, time: .omitted)) · \(ch.scanlator)")
+                                                .font(.caption)
+                                                .foregroundStyle(p.textMuted)
                                         }
-                                        Text("\(ch.uploadedAt.formatted(date: .abbreviated, time: .omitted)) · \(ch.scanlator)")
-                                            .font(.caption)
-                                            .foregroundStyle(p.textMuted)
+                                        Spacer()
+                                        Image(systemName: "play.circle")
+                                            .font(.title3)
+                                            .foregroundStyle(p.actionText)
                                     }
-                                    Spacer()
-                                    Image(systemName: "play.circle")
-                                        .font(.title3)
-                                        .foregroundStyle(p.actionText)
+                                    .contentShape(Rectangle())
                                 }
-                                .padding(.vertical, 12)
-                                .contentShape(Rectangle())
+                                .buttonStyle(.plain)
+
+                                if let progress = store.downloadingChapterProgress[ch.id] {
+                                    ProgressView(value: progress)
+                                        .progressViewStyle(.circular)
+                                        .frame(width: 28, height: 28)
+                                } else if ch.isDownloaded {
+                                    Menu {
+                                        Button {
+                                            store.openReader(for: manga, chapterNumber: ch.chapterNumber)
+                                        } label: {
+                                            Label("Read Offline", systemImage: "book")
+                                        }
+                                        Button(role: .destructive) {
+                                            store.removeDownloadedChapter(ch)
+                                        } label: {
+                                            Label("Delete Download", systemImage: "trash")
+                                        }
+                                    } label: {
+                                        Image(systemName: "checkmark.circle.fill")
+                                            .font(.title3)
+                                            .foregroundStyle(.green)
+                                            .frame(width: 32, height: 32)
+                                    }
+                                } else if store.isLiveManga(manga) {
+                                    Button {
+                                        Task { await store.downloadChapter(ch, for: manga) }
+                                    } label: {
+                                        Image(systemName: "arrow.down.circle")
+                                            .font(.title3)
+                                            .foregroundStyle(p.textMuted)
+                                            .frame(width: 32, height: 32)
+                                    }
+                                    .buttonStyle(.plain)
+                                }
                             }
-                            .buttonStyle(.plain)
+                            .padding(.vertical, 12)
                             Divider().overlay(p.cardRim)
                         }
                     }
@@ -374,7 +488,7 @@ public struct MangaDetailView: View {
             }
         }
         .sheet(isPresented: $showCategorySheet) {
-            CategoryAssignSheet(manga: manga)
+            CategoryAssignSheet(manga: manga, addingToLibrary: addingToLibraryMode)
                 .presentationDetents([.medium, .large])
         }
         .sheet(isPresented: $showTeamSheet) {

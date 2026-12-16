@@ -19,6 +19,7 @@ public struct BrowseView: View {
     @State private var jsSourceBaseUrl = ""
     @State private var jsSourceScript = JavaScriptSourceProvider.starterTemplateJS
     @State private var jsSourceNSFW = false
+    @State private var categoryPickerManga: MangaRecord?
 
     public init() {}
 
@@ -236,6 +237,37 @@ public struct BrowseView: View {
                             ForEach(items) { item in
                                 searchResultRow(item, palette: p)
                             }
+
+                            if let activeSrc = activeLiveSource, !store.liveSearchResults.isEmpty {
+                                if store.isLoadingMoreLiveFeed {
+                                    ProgressView("Loading more...")
+                                        .padding(.vertical, 16)
+                                } else if store.canLoadMoreBrowse {
+                                    Button {
+                                        let sortMode: SourceFeedSort = store.browseFeedSort == "latest" ? .latest : .popular
+                                        let stFilter = store.browseFilterStatus == "Any" ? nil : store.browseFilterStatus
+                                        let gFilter = store.browseFilterGenre.isEmpty ? nil : store.browseFilterGenre
+                                        Task {
+                                            await store.loadMoreLiveFeed(
+                                                source: activeSrc,
+                                                query: store.browseSearchQuery,
+                                                sort: sortMode,
+                                                status: stFilter,
+                                                genre: gFilter
+                                            )
+                                        }
+                                    } label: {
+                                        Text("Load More")
+                                            .font(.caption.weight(.bold))
+                                            .foregroundStyle(p.actionText)
+                                            .padding(.horizontal, 18)
+                                            .padding(.vertical, 9)
+                                            .background(p.actionSoft, in: Capsule())
+                                    }
+                                    .buttonStyle(.plain)
+                                    .padding(.vertical, 10)
+                                }
+                            }
                         }
                     }
                     .padding(.horizontal, 16)
@@ -404,6 +436,10 @@ public struct BrowseView: View {
         }
         .sheet(isPresented: $showJSEditor) {
             customJSEditorSheet(palette: p)
+        }
+        .sheet(item: $categoryPickerManga) { target in
+            CategoryAssignSheet(manga: target, addingToLibrary: !target.inLibrary)
+                .presentationDetents([.medium, .large])
         }
         .fileImporter(
             isPresented: $showCBZImporter,
@@ -709,15 +745,20 @@ public struct BrowseView: View {
             CoverView(manga: item, blurred: store.isBlurred(item), cornerRadius: 9)
                 .frame(width: 54, height: 80)
 
-            VStack(alignment: .leading, spacing: 3) {
+            VStack(alignment: .leading, spacing: 4) {
                 Text(item.title)
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(p.text)
                     .lineLimit(1)
                     .blur(radius: store.isBlurred(item) ? 5 : 0)
-                Text("\(item.sourceName) · \(item.totalChapters) ch")
-                    .font(.caption)
-                    .foregroundStyle(p.textMuted)
+                HStack(spacing: 6) {
+                    Text("\(item.sourceName) · \(item.totalChapters) ch")
+                        .font(.caption)
+                        .foregroundStyle(p.textMuted)
+                    if let progressStatus = store.readingStatus(for: item) {
+                        ReadingStatusBadgeView(status: progressStatus, compact: true)
+                    }
+                }
                 Text((item.genres + item.themes).joined(separator: " · "))
                     .font(.caption2)
                     .foregroundStyle(p.textSubtle)
@@ -744,18 +785,11 @@ public struct BrowseView: View {
             .buttonStyle(.plain)
 
             Button {
-                let isSaved = store.libraryManga.contains(where: { $0.id == item.id })
-                if store.allManga.contains(where: { $0.id == item.id }) {
-                    store.toggleInLibrary(item)
-                } else {
-                    var toSave = item
-                    toSave.inLibrary = true
-                    try? store.db.upsertManga(toSave)
+                if !store.allManga.contains(where: { $0.id == item.id }) {
+                    try? store.db.upsertManga(item)
                     store.loadAll()
-                    Haptics.lightTap()
-                    store.showToast("Added \"\(item.title)\" to Library")
                 }
-                _ = isSaved
+                categoryPickerManga = store.allManga.first(where: { $0.id == item.id }) ?? item
             } label: {
                 let isSaved = store.libraryManga.contains(where: { $0.id == item.id })
                 Image(systemName: isSaved ? "checkmark" : "plus")
