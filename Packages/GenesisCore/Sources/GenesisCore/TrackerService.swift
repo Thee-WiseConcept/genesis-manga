@@ -134,6 +134,54 @@ public struct TrackerService: Sendable {
         _ = try await postAniList(body: body, token: clean)
     }
 
+    public func fetchAlternateTitles(for title: String) async -> [String] {
+        let clean = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty else { return [] }
+        let gql = """
+        query ($search: String) {
+          Page(page: 1, perPage: 3) {
+            media(search: $search, type: MANGA) {
+              title { english romaji native }
+              synonyms
+            }
+          }
+        }
+        """
+        let body: [String: Any] = ["query": gql, "variables": ["search": clean]]
+        guard let root = try? await postAniList(body: body, token: nil),
+              let data = root["data"] as? [String: Any],
+              let page = data["Page"] as? [String: Any],
+              let list = page["media"] as? [[String: Any]] else {
+            return []
+        }
+
+        let baseNorm = TitleSimilarity.normalize(clean)
+        var seenNorms: Set<String> = [baseNorm]
+        var alts: [String] = []
+
+        func consider(_ raw: String?) {
+            guard let t = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !t.isEmpty else { return }
+            let norm = TitleSimilarity.normalize(t)
+            guard !norm.isEmpty, !seenNorms.contains(norm) else { return }
+            seenNorms.insert(norm)
+            alts.append(t)
+        }
+
+        for entry in list {
+            if let tMap = entry["title"] as? [String: Any] {
+                consider(tMap["english"] as? String)
+                consider(tMap["romaji"] as? String)
+            }
+            if let syns = entry["synonyms"] as? [String] {
+                for s in syns.prefix(2) {
+                    consider(s)
+                }
+            }
+            if alts.count >= 3 { break }
+        }
+        return Array(alts.prefix(3))
+    }
+
     private func postAniList(body: [String: Any], token: String?) async throws -> [String: Any] {
         guard let url = URL(string: "https://graphql.anilist.co") else {
             throw SourceRuntimeError.invalidURL("https://graphql.anilist.co")

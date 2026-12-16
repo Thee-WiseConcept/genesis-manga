@@ -182,6 +182,7 @@ public struct MangaDetailView: View {
                             .frame(width: 38, height: 38)
                             .background(p.surface2, in: Circle())
                     }
+                    .accessibilityIdentifier("detail-more-menu")
                 }
                 .padding(.top, 8)
 

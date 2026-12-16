@@ -532,8 +532,9 @@ public struct BrowseView: View {
                     if store.isCheckingSourceHealth {
                         ProgressView().scaleEffect(0.75)
                     } else {
-                        Label("Check Links", systemImage: "heart.text.square")
+                        Label("Health", systemImage: "heart.text.square")
                             .font(.footnote.weight(.semibold))
+                            .lineLimit(1)
                     }
                 }
                 .foregroundStyle(p.textMuted)

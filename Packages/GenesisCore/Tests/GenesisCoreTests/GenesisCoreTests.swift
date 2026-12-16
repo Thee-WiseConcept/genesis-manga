@@ -1014,4 +1014,17 @@ struct GenesisCoreTests {
         let report = await engine.checkSourceHealth(source: unscripted)
         #expect(report.state == .untested)
     }
+
+    @Test("TitleSimilarity ranks exact, punctuation-variant, and token matches cleanly")
+    func testTitleSimilarityScoring() {
+        let exactPunct = TitleSimilarity.score(query: "Solo Leveling", candidate: "solo leveling!")
+        let containment = TitleSimilarity.score(query: "One Piece", candidate: "One Piece (Digital Colored)")
+        let partial = TitleSimilarity.score(query: "Hunter x Hunter", candidate: "Hunter Assassin")
+        let unrelated = TitleSimilarity.score(query: "Naruto", candidate: "Berserk")
+
+        #expect(exactPunct == 1.0)
+        #expect(containment >= 0.80)
+        #expect(partial > 0.0 && partial < 0.80)
+        #expect(unrelated == 0.0)
+    }
 }

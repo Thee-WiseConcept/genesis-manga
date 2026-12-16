@@ -813,3 +813,51 @@ public struct SourceHealthReport: Codable, Hashable, Sendable, Identifiable {
         self.checkedAt = checkedAt
     }
 }
+
+public enum TitleSimilarity {
+    public static func normalize(_ text: String) -> String {
+        let scalars = text.lowercased().unicodeScalars.map {
+            CharacterSet.alphanumerics.contains($0) ? Character($0) : Character(" ")
+        }
+        return String(scalars)
+            .split(whereSeparator: { $0.isWhitespace })
+            .joined(separator: " ")
+    }
+
+    public static func score(query: String, candidate: String) -> Double {
+        let a = normalize(query)
+        let b = normalize(candidate)
+        guard !a.isEmpty && !b.isEmpty else { return 0.0 }
+        if a == b { return 1.0 }
+        if a.contains(b) || b.contains(a) { return 0.85 }
+        let tokensA = Set(a.split(separator: " ").map(String.init))
+        let tokensB = Set(b.split(separator: " ").map(String.init))
+        let unionCount = tokensA.union(tokensB).count
+        guard unionCount > 0 else { return 0.0 }
+        let jaccard = Double(tokensA.intersection(tokensB).count) / Double(unionCount)
+        return min(0.80, jaccard * 0.90)
+    }
+}
+
+public struct MigrationCandidate: Identifiable, Hashable, Sendable {
+    public var id: String { manga.id }
+    public var manga: MangaRecord
+    public var matchScore: Double
+    public var chapterCount: Int?
+    public var latestChapterNumber: Double?
+    public var matchedQuery: String
+
+    public init(
+        manga: MangaRecord,
+        matchScore: Double,
+        chapterCount: Int? = nil,
+        latestChapterNumber: Double? = nil,
+        matchedQuery: String = ""
+    ) {
+        self.manga = manga
+        self.matchScore = matchScore
+        self.chapterCount = chapterCount
+        self.latestChapterNumber = latestChapterNumber
+        self.matchedQuery = matchedQuery
+    }
+}

@@ -119,6 +119,16 @@ final class GenesisUITests: XCTestCase {
         XCTAssertTrue(app.descendants(matching: .any)["detail-download-menu-btn"].firstMatch.waitForExistence(timeout: 4), "Manga detail header should show offline download menu")
         XCTAssertTrue(app.descendants(matching: .any)["detail-progress-bar"].firstMatch.waitForExistence(timeout: 4), "Completed chapter progress bar should render on MangaDetailView")
 
+        let moreMenu = app.descendants(matching: .any)["detail-more-menu"].firstMatch
+        XCTAssertTrue(moreMenu.waitForExistence(timeout: 4))
+        moreMenu.tap()
+        let migrateMenuItem = app.buttons["Migrate to Another Source"].firstMatch
+        XCTAssertTrue(migrateMenuItem.waitForExistence(timeout: 4), "Migrate menu item should appear")
+        migrateMenuItem.tap()
+        XCTAssertTrue(app.textFields["migration-search-input"].firstMatch.waitForExistence(timeout: 4), "Editable migration search input should appear")
+        XCTAssertTrue(app.buttons["migration-search-btn"].firstMatch.waitForExistence(timeout: 4), "Migration Search button should appear")
+        app.buttons["Cancel"].firstMatch.tap()
+
         let detailCatsBtn = app.buttons["detail-categories-btn"]
         XCTAssertTrue(detailCatsBtn.waitForExistence(timeout: 4))
         detailCatsBtn.tap()

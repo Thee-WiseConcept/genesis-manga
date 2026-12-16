@@ -887,28 +887,131 @@ public final class AppStore {
         showToast("\(source.name): \(report.detail)")
     }
 
-    public func searchMigrationCandidates(for manga: MangaRecord) async -> [MangaRecord] {
-        let targets = sources.filter {
-            $0.isInstalled && $0.id != manga.sourceId && sourceEngine.canFetchLive(source: $0)
-        }
-        var results: [MangaRecord] = []
-        for src in targets {
-            guard let provider = try? sourceEngine.provider(for: src),
-                  let feed = try? await provider.fetchFeed(
-                      query: SourceSearchQuery(
-                          query: manga.title,
-                          page: 1,
-                          sort: .popular,
-                          includeNSFW: nsfwMode != .hide
-                      )
-                  ) else {
-                continue
+    public func searchMigrationCandidates(
+        for manga: MangaRecord,
+        customQuery: String? = nil,
+        useAlternateTitles: Bool = true,
+        targetSourceId: String? = nil
+    ) async -> (candidates: [MigrationCandidate], alternateTitlesUsed: [String]) {
+        let baseQuery = (customQuery ?? manga.title).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !baseQuery.isEmpty else { return ([], []) }
+
+        let targets = sources.filter { src in
+            guard src.isInstalled, src.id != manga.sourceId, sourceEngine.canFetchLive(source: src) else {
+                return false
             }
-            for item in feed.prefix(4) {
-                results.append(item.toMangaRecord(inLibrary: false))
+            if let targetSourceId, !targetSourceId.isEmpty {
+                return src.id == targetSourceId
+            }
+            return true
+        }
+        guard !targets.isEmpty else { return ([], []) }
+
+        let altTitles = useAlternateTitles ? await trackerService.fetchAlternateTitles(for: baseQuery) : []
+        let engine = self.sourceEngine
+        let allowNSFW = self.nsfwMode != .hide
+
+        var collected: [MigrationCandidate] = await withTaskGroup(of: [MigrationCandidate].self) { group in
+            for src in targets {
+                group.addTask {
+                    guard let provider = try? engine.provider(for: src) else { return [] }
+                    var matchedQuery = baseQuery
+                    var feed = (try? await provider.fetchFeed(
+                        query: SourceSearchQuery(
+                            query: baseQuery,
+                            page: 1,
+                            sort: .popular,
+                            includeNSFW: allowNSFW
+                        )
+                    )) ?? []
+
+                    if feed.isEmpty {
+                        for alt in altTitles.prefix(2) {
+                            let altFeed = (try? await provider.fetchFeed(
+                                query: SourceSearchQuery(
+                                    query: alt,
+                                    page: 1,
+                                    sort: .popular,
+                                    includeNSFW: allowNSFW
+                                )
+                            )) ?? []
+                            if !altFeed.isEmpty {
+                                feed = altFeed
+                                matchedQuery = alt
+                                break
+                            }
+                        }
+                    }
+
+                    let scored = feed.map { item -> MigrationCandidate in
+                        let rec = item.toMangaRecord(inLibrary: false)
+                        let s1 = TitleSimilarity.score(query: baseQuery, candidate: rec.title)
+                        let s2 = TitleSimilarity.score(query: matchedQuery, candidate: rec.title)
+                        return MigrationCandidate(
+                            manga: rec,
+                            matchScore: max(s1, s2),
+                            matchedQuery: matchedQuery
+                        )
+                    }
+                    .sorted { $0.matchScore > $1.matchScore }
+
+                    return Array(scored.prefix(3))
+                }
+            }
+
+            var merged: [MigrationCandidate] = []
+            for await batch in group {
+                merged.append(contentsOf: batch)
+            }
+            return merged
+        }
+
+        // Deduplicate by manga ID while preserving highest score
+        var bestById: [String: MigrationCandidate] = [:]
+        for cand in collected {
+            if let existing = bestById[cand.id] {
+                if cand.matchScore > existing.matchScore {
+                    bestById[cand.id] = cand
+                }
+            } else {
+                bestById[cand.id] = cand
             }
         }
-        return results
+        collected = bestById.values.sorted {
+            if abs($0.matchScore - $1.matchScore) > 0.01 {
+                return $0.matchScore > $1.matchScore
+            }
+            return $0.manga.title < $1.manga.title
+        }
+
+        // Pre-fetch chapter counts in parallel for top 8 candidates
+        let sourceById = Dictionary(uniqueKeysWithValues: targets.map { ($0.id, $0) })
+        let previewLimit = min(8, collected.count)
+        let chapterPreviews: [(Int, Int?, Double?)] = await withTaskGroup(of: (Int, Int?, Double?).self) { group in
+            for idx in 0..<previewLimit {
+                let cand = collected[idx]
+                guard let src = sourceById[cand.manga.sourceId] else { continue }
+                group.addTask {
+                    guard let provider = try? engine.provider(for: src),
+                          let chs = try? await provider.fetchChapters(mangaUrl: cand.manga.url, mangaId: cand.manga.id) else {
+                        return (idx, nil, nil)
+                    }
+                    return (idx, chs.count, chs.map(\.chapterNumber).max())
+                }
+            }
+            var out: [(Int, Int?, Double?)] = []
+            for await row in group {
+                out.append(row)
+            }
+            return out
+        }
+
+        for (idx, count, latest) in chapterPreviews where collected.indices.contains(idx) {
+            collected[idx].chapterCount = count
+            collected[idx].latestChapterNumber = latest
+        }
+
+        return (collected, altTitles)
     }
 
     @discardableResult
@@ -919,6 +1022,19 @@ public final class AppStore {
             detailManga = allManga.first(where: { $0.id == migrated.id }) ?? migrated
             Haptics.success()
             showToast("Migrated \"\(migrated.title)\" to \(migrated.sourceName)")
+            if isLiveManga(migrated) {
+                Task { [weak self] in
+                    guard let self else { return }
+                    await self.refreshChapters(for: migrated)
+                    let readIds = self.chapters(for: migrated.id)
+                        .filter { $0.chapterNumber <= migrated.currentChapterNumber }
+                        .map(\.id)
+                    if !readIds.isEmpty {
+                        try? self.db.setChaptersRead(mangaId: migrated.id, chapterIds: readIds, isRead: true)
+                        self.loadAll()
+                    }
+                }
+            }
             return migrated
         } catch {
             showToast("Migration failed: \(error.localizedDescription)")
