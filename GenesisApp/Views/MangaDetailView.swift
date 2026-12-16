@@ -220,6 +220,7 @@ public struct MangaDetailView: View {
 
                     Button {
                         sortDescending.toggle()
+                        Haptics.selection()
                     } label: {
                         Image(systemName: sortDescending ? "arrow.down" : "arrow.up")
                             .frame(width: 34, height: 34)
@@ -293,6 +294,7 @@ public struct MangaDetailView: View {
                         ForEach(teamOptions, id: \.self) { opt in
                             Button {
                                 selectedTeam = opt
+                                Haptics.selection()
                                 store.setPreferredScanlator(for: manga.id, scanlator: opt)
                                 showTeamSheet = false
                             } label: {

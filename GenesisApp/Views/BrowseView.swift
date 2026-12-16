@@ -55,7 +55,10 @@ public struct BrowseView: View {
             VStack(alignment: .leading, spacing: 11) {
                 HStack {
                     HStack(spacing: 16) {
-                        Button { store.browseSubTab = "search" } label: {
+                        Button {
+                            store.browseSubTab = "search"
+                            Haptics.selection()
+                        } label: {
                             Text("Search")
                                 .font(.system(size: 30, weight: .bold))
                                 .foregroundStyle(store.browseSubTab == "search" ? p.text : p.textSubtle)
@@ -63,7 +66,10 @@ public struct BrowseView: View {
                         .buttonStyle(.plain)
                         .accessibilityIdentifier("browse-search-tab")
 
-                        Button { store.browseSubTab = "sources" } label: {
+                        Button {
+                            store.browseSubTab = "sources"
+                            Haptics.selection()
+                        } label: {
                             Text("Sources")
                                 .font(.system(size: 30, weight: .bold))
                                 .foregroundStyle(store.browseSubTab == "sources" ? p.text : p.textSubtle)
@@ -104,7 +110,10 @@ public struct BrowseView: View {
 
                     HStack {
                         HStack(spacing: 2) {
-                            Button { feedSort = "popular" } label: {
+                            Button {
+                                feedSort = "popular"
+                                Haptics.selection()
+                            } label: {
                                 Text("Popular")
                                     .font(.caption.weight(.semibold))
                                     .foregroundStyle(feedSort == "popular" ? p.text : p.textMuted)
@@ -112,7 +121,10 @@ public struct BrowseView: View {
                                     .padding(.vertical, 6)
                                     .background(feedSort == "popular" ? p.surface3 : Color.clear, in: Capsule())
                             }
-                            Button { feedSort = "latest" } label: {
+                            Button {
+                                feedSort = "latest"
+                                Haptics.selection()
+                            } label: {
                                 Text("Latest")
                                     .font(.caption.weight(.semibold))
                                     .foregroundStyle(feedSort == "latest" ? p.text : p.textMuted)

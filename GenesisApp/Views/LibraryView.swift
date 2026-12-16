@@ -138,6 +138,7 @@ public struct LibraryView: View {
                         let all = NSFWMode.allCases
                         let idx = all.firstIndex(of: store.nsfwMode) ?? 0
                         store.nsfwMode = all[(idx + 1) % all.count]
+                        Haptics.selection()
                         store.showToast(store.nsfwMode.displayName)
                     } label: {
                         Image(systemName: store.nsfwMode == .hide ? "eye.slash" : "eye")
@@ -148,14 +149,20 @@ public struct LibraryView: View {
                     }
 
                     HStack(spacing: 2) {
-                        Button { viewMode = "cards" } label: {
+                        Button {
+                            viewMode = "cards"
+                            Haptics.selection()
+                        } label: {
                             Image(systemName: "list.bullet.rectangle")
                                 .font(.caption.weight(.semibold))
                                 .foregroundStyle(viewMode == "cards" ? p.text : p.textMuted)
                                 .frame(width: 32, height: 30)
                                 .background(viewMode == "cards" ? p.surface3 : Color.clear, in: Capsule())
                         }
-                        Button { viewMode = "grid" } label: {
+                        Button {
+                            viewMode = "grid"
+                            Haptics.selection()
+                        } label: {
                             Image(systemName: "square.grid.2x2")
                                 .font(.caption.weight(.semibold))
                                 .foregroundStyle(viewMode == "grid" ? p.text : p.textMuted)
@@ -213,6 +220,7 @@ public struct LibraryView: View {
                             let selected = selectedCategoryName == name
                             Button {
                                 selectedCategoryName = name
+                                Haptics.selection()
                             } label: {
                                 Text(name)
                                     .font(.caption.weight(.semibold))
@@ -386,6 +394,7 @@ public struct LibraryView: View {
                     ], id: \.0) { key, label in
                         Button {
                             sortOption = key
+                            Haptics.selection()
                             showSortSheet = false
                         } label: {
                             HStack {

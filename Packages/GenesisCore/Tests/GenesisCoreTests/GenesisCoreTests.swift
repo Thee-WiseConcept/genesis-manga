@@ -327,4 +327,15 @@ struct GenesisCoreTests {
         let data = try reader.extractPageData(entryPath: "2.png", from: cbzURL)
         #expect(data == dummyBytes)
     }
+
+    @Test("Reader transition styles and navigation modes")
+    func testReaderTransitionAndNavigationModes() {
+        #expect(ReaderTransitionStyle.allCases == [.pageCurl, .slide, .instant])
+        #expect(ReaderNavigationMode.swipeAndTap.allowsSwipe == true)
+        #expect(ReaderNavigationMode.swipeAndTap.allowsTapZones == true)
+        #expect(ReaderNavigationMode.swipeOnly.allowsSwipe == true)
+        #expect(ReaderNavigationMode.swipeOnly.allowsTapZones == false)
+        #expect(ReaderNavigationMode.tapOnly.allowsSwipe == false)
+        #expect(ReaderNavigationMode.tapOnly.allowsTapZones == true)
+    }
 }

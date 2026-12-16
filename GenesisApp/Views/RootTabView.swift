@@ -147,6 +147,7 @@ public struct RootTabView: View {
             ForEach(tabs, id: \.0) { tab, lineIcon, fillIcon in
                 let isSelected = store.detailManga == nil && store.activeTab == tab
                 Button {
+                    Haptics.selection()
                     withAnimation(.spring(duration: 0.25)) {
                         store.detailManga = nil
                         store.activeTab = tab

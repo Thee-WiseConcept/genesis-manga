@@ -72,6 +72,12 @@ public final class AppStore {
     public var readerSidePadPercent: Double {
         didSet { UserDefaults.standard.set(readerSidePadPercent, forKey: "genesis.readerSidePad") }
     }
+    public var readerTransitionStyle: ReaderTransitionStyle {
+        didSet { UserDefaults.standard.set(readerTransitionStyle.rawValue, forKey: "genesis.readerTransitionStyle") }
+    }
+    public var hapticsEnabled: Bool {
+        didSet { UserDefaults.standard.set(hapticsEnabled, forKey: "genesis.hapticsEnabled") }
+    }
     public var readerCropBorders: Bool = false
     public var readerAutoScroll: Bool = false
 
@@ -150,6 +156,12 @@ public final class AppStore {
         }
         self.readerBg = ReaderBackground(rawValue: UserDefaults.standard.string(forKey: "genesis.readerBg") ?? "") ?? .black
         self.readerSidePadPercent = UserDefaults.standard.double(forKey: "genesis.readerSidePad")
+        self.readerTransitionStyle = ReaderTransitionStyle(rawValue: UserDefaults.standard.string(forKey: "genesis.readerTransitionStyle") ?? "") ?? .pageCurl
+        if UserDefaults.standard.object(forKey: "genesis.hapticsEnabled") != nil {
+            self.hapticsEnabled = UserDefaults.standard.bool(forKey: "genesis.hapticsEnabled")
+        } else {
+            self.hapticsEnabled = true
+        }
 
         loadAll()
 
@@ -247,6 +259,7 @@ public final class AppStore {
         do {
             try db.createCategory(name: clean)
             loadAll()
+            Haptics.success()
             showToast("Created category \"\(clean)\"")
         } catch {
             showToast("Could not create category.")
@@ -266,6 +279,7 @@ public final class AppStore {
         do {
             try db.setMangaInLibrary(id: manga.id, inLibrary: !manga.inLibrary)
             loadAll()
+            Haptics.lightTap()
             showToast(manga.inLibrary ? "Removed from Library" : "Added to Library")
         } catch {
             showToast("Library update failed.")
@@ -276,6 +290,7 @@ public final class AppStore {
         do {
             try db.setMangaCategories(mangaId: mangaId, categoryIds: categoryIds)
             loadAll()
+            Haptics.success()
             showToast("Updated library categories")
         } catch {
             showToast("Could not save categories.")
@@ -296,6 +311,7 @@ public final class AppStore {
         do {
             try db.pinMainSource(id: id)
             loadAll()
+            Haptics.lightTap()
             if let name = sources.first(where: { $0.id == id })?.name {
                 showToast("Pinned \(name) as Main source")
             }
@@ -313,6 +329,7 @@ public final class AppStore {
         do {
             let added = try db.addSource(name: name, repoURL: cleanURL)
             loadAll()
+            Haptics.success()
             showToast("Added \"\(added.name)\"")
         } catch {
             showToast("Could not add source.")
@@ -407,6 +424,7 @@ public final class AppStore {
             pendingBundle = nil
             pendingPreview = nil
             loadAll()
+            Haptics.success()
             showToast("Imported \(report.titlesAdded) new, \(report.titlesUpdated) merged, \(report.sessionsImported) sessions.")
         } catch {
             showToast("Apply failed: \(error.localizedDescription)")

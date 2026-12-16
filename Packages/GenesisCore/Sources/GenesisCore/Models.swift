@@ -71,6 +71,15 @@ public enum ReaderNavigationMode: String, CaseIterable, Codable, Sendable, Ident
     public var allowsTapZones: Bool { self != .swipeOnly }
 }
 
+public enum ReaderTransitionStyle: String, CaseIterable, Codable, Sendable, Identifiable {
+    case pageCurl = "Page Curl"
+    case slide = "Slide"
+    case instant = "Instant"
+
+    public var id: String { rawValue }
+    public var displayName: String { rawValue }
+}
+
 public enum NSFWMode: String, CaseIterable, Codable, Sendable, Identifiable {
     case blur
     case show

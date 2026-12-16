@@ -34,6 +34,15 @@ public struct ReaderView: View {
         }
     }
 
+    private var uiBackgroundColor: UIColor {
+        switch store.readerBg {
+        case .black: .black
+        case .darkGray: UIColor(Color(hex: "#1A1A20"))
+        case .paper: UIColor(Color(hex: "#EFE8D8"))
+        case .white: .white
+        }
+    }
+
     public var body: some View {
         let isDimmed = showSettingsSheet || showModeModal
 
@@ -96,6 +105,7 @@ public struct ReaderView: View {
         .statusBarHidden(!hudVisible && !isDimmed)
         .onAppear { loadCBZIfNeeded() }
         .onChange(of: currentPage) { _, newPage in
+            Haptics.pageTurn()
             preloadCBZNeighbors(around: newPage)
             store.saveReaderProgress(mangaId: manga.id, chapterNumber: currentChapterNumber, page: newPage, totalPages: totalPages)
         }
@@ -133,7 +143,20 @@ public struct ReaderView: View {
                     proxy.scrollTo(currentPage, anchor: .top)
                 }
             }
-        } else if store.readerNavigationMode.allowsSwipe {
+        } else if store.readerTransitionStyle == .pageCurl {
+            PageCurlPagerView(
+                currentPage: $currentPage,
+                totalPages: max(1, totalPages),
+                isRightToLeft: store.readerMode.isRightToLeft,
+                allowsSwipe: store.readerNavigationMode.allowsSwipe,
+                backgroundColor: uiBackgroundColor,
+                onTap: { pt, width in handlePageTap(at: pt, width: width) }
+            ) { page in
+                pageView(pageNumber: page)
+                    .onAppear { preloadCBZPage(number: page) }
+            }
+            .id("\(manga.id)-\(Int(currentChapterNumber))-\(store.readerMode.isRightToLeft)")
+        } else if store.readerTransitionStyle == .slide && store.readerNavigationMode.allowsSwipe {
             TabView(selection: $currentPage) {
                 ForEach(1...max(1, totalPages), id: \.self) { page in
                     pageView(pageNumber: page)
@@ -148,12 +171,28 @@ public struct ReaderView: View {
             .tabViewStyle(.page(indexDisplayMode: .never))
             .environment(\.layoutDirection, store.readerMode.isRightToLeft ? .rightToLeft : .leftToRight)
         } else {
-            // Tap-only mode locks horizontal swipe gestures
+            // Instant transition or Tap-Only mode locks animated swipe transitions
             pageView(pageNumber: currentPage)
                 .contentShape(Rectangle())
                 .onTapGesture(coordinateSpace: .named("readerCanvas")) { location in
                     handlePageTap(at: location, width: size.width)
                 }
+                .gesture(
+                    DragGesture(minimumDistance: 30)
+                        .onEnded { value in
+                            guard store.readerNavigationMode.allowsSwipe,
+                                  abs(value.translation.width) > abs(value.translation.height)
+                            else { return }
+                            let swipedRight = value.translation.width > 0
+                            let delta = store.readerMode.isRightToLeft ? (swipedRight ? 1 : -1) : (swipedRight ? -1 : 1)
+                            let next = currentPage + delta
+                            if next >= 1 && next <= totalPages {
+                                currentPage = next
+                            } else {
+                                stepChapter(delta: delta > 0 ? 1 : -1)
+                            }
+                        }
+                )
         }
     }
 
@@ -225,6 +264,7 @@ public struct ReaderView: View {
                 }
                 Button {
                     isBookmarked.toggle()
+                    Haptics.lightTap()
                     store.saveReaderProgress(
                         mangaId: manga.id,
                         chapterNumber: currentChapterNumber,
@@ -256,6 +296,7 @@ public struct ReaderView: View {
             HStack {
                 Button {
                     isBookmarked.toggle()
+                    Haptics.lightTap()
                     store.saveReaderProgress(
                         mangaId: manga.id,
                         chapterNumber: currentChapterNumber,
@@ -380,9 +421,30 @@ public struct ReaderView: View {
             .accessibilityIdentifier("reader-mode-row")
 
             Button {
+                let all = ReaderTransitionStyle.allCases
+                let idx = all.firstIndex(of: store.readerTransitionStyle) ?? 0
+                store.readerTransitionStyle = all[(idx + 1) % all.count]
+                Haptics.selection()
+            } label: {
+                HStack(spacing: 14) {
+                    Image(systemName: "book.pages").frame(width: 22)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Page Transition").font(.subheadline.weight(.semibold))
+                        Text(store.readerTransitionStyle.displayName).font(.caption).foregroundStyle(.gray)
+                    }
+                    Spacer()
+                    Text("Cycle").font(.caption.weight(.semibold)).foregroundStyle(Color(hex: "#8B95FF"))
+                }
+                .foregroundStyle(.white)
+                .contentShape(Rectangle())
+            }
+            .accessibilityIdentifier("reader-transition-row")
+
+            Button {
                 let all = ReaderNavigationMode.allCases
                 let idx = all.firstIndex(of: store.readerNavigationMode) ?? 0
                 store.readerNavigationMode = all[(idx + 1) % all.count]
+                Haptics.selection()
             } label: {
                 HStack(spacing: 14) {
                     Image(systemName: "hand.draw").frame(width: 22)
@@ -402,6 +464,7 @@ public struct ReaderView: View {
                 let all = ReaderRotation.allCases
                 let idx = all.firstIndex(of: store.readerRotation) ?? 0
                 store.readerRotation = all[(idx + 1) % all.count]
+                Haptics.selection()
             } label: {
                 HStack(spacing: 14) {
                     Image(systemName: "rectangle.portrait.rotate").frame(width: 22)
@@ -419,6 +482,7 @@ public struct ReaderView: View {
                 let all = ReaderBackground.allCases
                 let idx = all.firstIndex(of: store.readerBg) ?? 0
                 store.readerBg = all[(idx + 1) % all.count]
+                Haptics.selection()
             } label: {
                 HStack(spacing: 14) {
                     Image(systemName: "moon").frame(width: 22)
@@ -478,6 +542,18 @@ public struct ReaderView: View {
             }
             .tint(store.palette.action)
 
+            Toggle(isOn: $bindableStore.hapticsEnabled) {
+                HStack(spacing: 14) {
+                    Image(systemName: "waveform").frame(width: 22)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Haptic Feedback").font(.subheadline.weight(.semibold))
+                        Text(store.hapticsEnabled ? "Subtle page & UI haptics" : "Disabled").font(.caption).foregroundStyle(.gray)
+                    }
+                }
+                .foregroundStyle(.white)
+            }
+            .tint(store.palette.action)
+
             Button {
                 openChapterWebsite()
             } label: {
@@ -514,6 +590,7 @@ public struct ReaderView: View {
                 let selected = store.readerMode == mode
                 Button {
                     store.readerMode = mode
+                    Haptics.selection()
                     withAnimation { showModeModal = false }
                 } label: {
                     HStack(spacing: 14) {
@@ -635,6 +712,7 @@ public struct ReaderView: View {
         let nextCh = max(1, min(Double(max(1, manga.totalChapters)), currentChapterNumber + Double(delta)))
         currentChapterNumber = nextCh
         currentPage = 1
+        Haptics.chapterTurn()
         store.saveReaderProgress(mangaId: manga.id, chapterNumber: currentChapterNumber, page: 1, totalPages: totalPages)
     }
 

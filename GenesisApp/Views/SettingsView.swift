@@ -138,6 +138,7 @@ public struct SettingsView: View {
                         ForEach(GenesisThemeID.allCases) { theme in
                             Button {
                                 store.theme = theme
+                                Haptics.selection()
                             } label: {
                                 HStack {
                                     Circle()
@@ -166,6 +167,12 @@ public struct SettingsView: View {
                                 Text(mode.displayName).tag(mode)
                             }
                         }
+                        Picker("Page Turn Style", selection: $bindableStore.readerTransitionStyle) {
+                            ForEach(ReaderTransitionStyle.allCases) { style in
+                                Text(style.displayName).tag(style)
+                            }
+                        }
+                        .accessibilityIdentifier("settings-transition-picker")
                         Picker("Page Navigation", selection: $bindableStore.readerNavigationMode) {
                             ForEach(ReaderNavigationMode.allCases) { nav in
                                 Text(nav.displayName).tag(nav)
@@ -177,6 +184,7 @@ public struct SettingsView: View {
                                 Text(rot.displayName).tag(rot)
                             }
                         }
+                        Toggle("Haptic Feedback", isOn: $bindableStore.hapticsEnabled)
                     }
 
                 case .privacy:

@@ -46,6 +46,9 @@ final class GenesisUITests: XCTestCase {
         let defaultNavPredicate = NSPredicate(format: "label CONTAINS[c] %@ OR value CONTAINS[c] %@", "Swipe + Tap Zones", "Swipe + Tap Zones")
         let defaultNavEl = app.descendants(matching: .any).matching(defaultNavPredicate).firstMatch
         XCTAssertTrue(defaultNavEl.waitForExistence(timeout: 4), "Reader should default to Swipe + Tap Zones")
+        let defaultCurlPredicate = NSPredicate(format: "label CONTAINS[c] %@ OR value CONTAINS[c] %@", "Page Curl", "Page Curl")
+        let defaultCurlEl = app.descendants(matching: .any).matching(defaultCurlPredicate).firstMatch
+        XCTAssertTrue(defaultCurlEl.waitForExistence(timeout: 4), "Reader should default to Page Curl transition")
         app.buttons["Done"].firstMatch.tap()
 
         // QA-03 & QA-04: Browse Sources -> Add Custom Repo -> Search Tabs
@@ -111,16 +114,26 @@ final class GenesisUITests: XCTestCase {
         XCTAssertTrue(pageBadge.waitForExistence(timeout: 4))
         let initialPageLabel = pageBadge.label
 
-        // Default reading mode is Paged (RTL): swiping right advances to next page
-        app.swipeRight()
+        // Default reading mode is Paged (RTL) + Page Curl: 70% center drag turns page like a book
+        let startCoord = app.coordinate(withNormalizedOffset: CGVector(dx: 0.15, dy: 0.5))
+        let endCoord = app.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.5))
+        startCoord.press(forDuration: 0.05, thenDragTo: endCoord)
+
         let pageChanged = NSPredicate(format: "label != %@", initialPageLabel)
         expectation(for: pageChanged, evaluatedWith: pageBadge)
-        waitForExpectations(timeout: 3)
+        waitForExpectations(timeout: 4)
 
-        // Open Reader Settings sheet and cycle Page Navigation
+        // Open Reader Settings sheet and cycle Page Transition + Page Navigation
         let readerSettings = app.buttons["reader-settings-btn"]
         XCTAssertTrue(readerSettings.waitForExistence(timeout: 3))
         readerSettings.tap()
+
+        let transitionRow = app.buttons["reader-transition-row"].firstMatch
+        XCTAssertTrue(transitionRow.waitForExistence(timeout: 4))
+        transitionRow.tap()
+        let slidePredicate = NSPredicate(format: "label CONTAINS[c] %@", "Slide")
+        XCTAssertTrue(app.descendants(matching: .any).matching(slidePredicate).firstMatch.waitForExistence(timeout: 4))
+
         let navRow = app.buttons["reader-nav-row"].firstMatch
         XCTAssertTrue(navRow.waitForExistence(timeout: 4))
         navRow.tap()
