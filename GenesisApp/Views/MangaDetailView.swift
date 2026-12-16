@@ -17,6 +17,7 @@ public struct MangaDetailView: View {
     @State private var selectedChapterIds: Set<String> = []
     @State private var showMigrationSheet = false
     @State private var showTrackerSheet = false
+    @State private var showCoverPickerSheet = false
 
     public init(manga: MangaRecord) {
         self.manga = manga
@@ -164,6 +165,12 @@ public struct MangaDetailView: View {
                             Label("Chapter Filters & Team", systemImage: "line.3.horizontal.decrease")
                         }
                         Button {
+                            showCoverPickerSheet = true
+                        } label: {
+                            Label("Change Cover Art", systemImage: "photo.on.rectangle.angled")
+                        }
+                        .accessibilityIdentifier("detail-change-cover-btn")
+                        Button {
                             showMigrationSheet = true
                         } label: {
                             Label("Migrate to Another Source", systemImage: "arrow.left.arrow.right")
@@ -188,8 +195,23 @@ public struct MangaDetailView: View {
 
                 // Hero Poster + Metadata
                 HStack(alignment: .top, spacing: 14) {
-                    CoverView(manga: manga, blurred: blurred)
-                        .frame(width: 108, height: 162)
+                    ZStack(alignment: .bottomTrailing) {
+                        CoverView(manga: manga, blurred: blurred)
+                            .frame(width: 108, height: 162)
+
+                        Image(systemName: "photo.badge.plus")
+                            .font(.system(size: 10, weight: .bold))
+                            .foregroundStyle(.white)
+                            .padding(5)
+                            .background(Color.black.opacity(0.68), in: Circle())
+                            .padding(6)
+                    }
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        Haptics.selection()
+                        showCoverPickerSheet = true
+                    }
+                    .accessibilityIdentifier("detail-cover-poster")
 
                     VStack(alignment: .leading, spacing: 5) {
                         ExpandableMangaTitle(
@@ -680,6 +702,9 @@ public struct MangaDetailView: View {
         }
         .sheet(isPresented: $showTrackerSheet) {
             TrackerLinkSheet(manga: manga)
+        }
+        .sheet(isPresented: $showCoverPickerSheet) {
+            CoverPickerSheet(manga: manga)
         }
         .sheet(isPresented: $showTeamSheet) {
             NavigationStack {

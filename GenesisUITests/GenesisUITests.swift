@@ -123,6 +123,15 @@ final class GenesisUITests: XCTestCase {
         let moreMenu = app.descendants(matching: .any)["detail-more-menu"].firstMatch
         XCTAssertTrue(moreMenu.waitForExistence(timeout: 4))
         moreMenu.tap()
+        let changeCoverItem = app.buttons["Change Cover Art"].firstMatch
+        XCTAssertTrue(changeCoverItem.waitForExistence(timeout: 4), "Change Cover Art menu item should appear")
+        changeCoverItem.tap()
+        XCTAssertTrue(app.buttons["cover-picker-paste-btn"].firstMatch.waitForExistence(timeout: 4), "Cover picker paste option should appear")
+        XCTAssertTrue(app.textFields["cover-picker-url-input"].firstMatch.waitForExistence(timeout: 4), "Cover picker URL input should appear")
+        app.buttons["Done"].firstMatch.tap()
+
+        XCTAssertTrue(moreMenu.waitForExistence(timeout: 4))
+        moreMenu.tap()
         let migrateMenuItem = app.buttons["Migrate to Another Source"].firstMatch
         XCTAssertTrue(migrateMenuItem.waitForExistence(timeout: 4), "Migrate menu item should appear")
         migrateMenuItem.tap()
@@ -276,19 +285,37 @@ final class GenesisUITests: XCTestCase {
         XCTAssertTrue(app.descendants(matching: .any)["trending-all-list"].firstMatch.waitForExistence(timeout: 4), "Trending full list sheet should open")
         app.buttons["Done"].firstMatch.tap()
 
-        // Settings -> Storage offline stats + auto-delete toggle
+        // Settings -> Library background refresh & notification toggles
         app.buttons["tab-settings"].tap()
+        let libSettingsRow = app.descendants(matching: .any)["settings-library-row"].firstMatch
+        XCTAssertTrue(libSettingsRow.waitForExistence(timeout: 4))
+        libSettingsRow.tap()
+        XCTAssertTrue(app.descendants(matching: .any)["settings-bg-refresh-toggle"].firstMatch.waitForExistence(timeout: 4))
+        XCTAssertTrue(app.descendants(matching: .any)["settings-notifications-toggle"].firstMatch.waitForExistence(timeout: 4))
+        app.buttons["Done"].firstMatch.tap()
+
+        // Settings -> Sync two-way WebDAV & iCloud/folder sync UI
+        let syncRow = app.descendants(matching: .any)["settings-sync-row"].firstMatch
+        XCTAssertTrue(syncRow.waitForExistence(timeout: 4))
+        syncRow.tap()
+        XCTAssertTrue(app.textFields["sync-webdav-url-input"].firstMatch.waitForExistence(timeout: 4))
+        XCTAssertTrue(app.buttons["sync-webdav-now-btn"].firstMatch.waitForExistence(timeout: 4))
+        app.buttons["Done"].firstMatch.tap()
+
+        // Settings -> Storage offline stats, cover cache & auto-delete toggle
         let storageRow = app.descendants(matching: .any)["settings-storage-row"].firstMatch
         XCTAssertTrue(storageRow.waitForExistence(timeout: 4))
         storageRow.tap()
         XCTAssertTrue(app.descendants(matching: .any)["settings-offline-storage-row"].firstMatch.waitForExistence(timeout: 4))
+        XCTAssertTrue(app.descendants(matching: .any)["settings-cover-cache-row"].firstMatch.waitForExistence(timeout: 4))
         XCTAssertTrue(app.descendants(matching: .any)["settings-autodelete-toggle"].firstMatch.waitForExistence(timeout: 4))
         app.buttons["Done"].firstMatch.tap()
 
-        // Settings -> Tracking interactive AniList / MAL UI
+        // Settings -> Tracking interactive AniList / MAL OAuth + token UI
         let trackingRow = app.descendants(matching: .any)["settings-tracking-row"].firstMatch
         XCTAssertTrue(trackingRow.waitForExistence(timeout: 4))
         trackingRow.tap()
+        XCTAssertTrue(app.buttons["tracker-oauth-anilist-btn"].firstMatch.waitForExistence(timeout: 4))
         XCTAssertTrue(app.buttons["tracker-connect-anilist-btn"].firstMatch.waitForExistence(timeout: 4))
         app.buttons["Done"].firstMatch.tap()
     }

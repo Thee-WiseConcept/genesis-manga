@@ -27,6 +27,13 @@ public protocol MangaSourceProvider: Sendable {
     func fetchFeed(query: SourceSearchQuery) async throws -> [RemoteMangaSummary]
     func fetchChapters(mangaUrl: String, mangaId: String) async throws -> [RemoteChapterSummary]
     func fetchPages(chapterUrl: String, chapterId: String) async throws -> [RemotePage]
+    func fetchAvailableCovers(mangaUrl: String, mangaId: String) async -> [CoverArtOption]
+}
+
+public extension MangaSourceProvider {
+    func fetchAvailableCovers(mangaUrl: String, mangaId: String) async -> [CoverArtOption] {
+        []
+    }
 }
 
 // MARK: - Shared Browser Session & Challenge Detection
@@ -124,7 +131,22 @@ private final class SyncHTTPBox: @unchecked Sendable {
     var challengeURL: URL?
 }
 
-private enum SourceHTTP {
+public enum SourceHTTP {
+    public static func authHeaders(for config: SourceConfigRecord) -> [String: String] {
+        let user = config.authUsername.trimmingCharacters(in: .whitespacesAndNewlines)
+        let secret = config.authSecret.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !user.isEmpty {
+            let raw = "\(user):\(secret)"
+            let encoded = Data(raw.utf8).base64EncodedString()
+            return ["Authorization": "Basic \(encoded)"]
+        }
+        guard !secret.isEmpty else { return [:] }
+        if config.runtime.uppercased().contains("KOMGA") {
+            return ["X-API-Key": secret]
+        }
+        return ["Authorization": "Bearer \(secret)"]
+    }
+
     static func syncRequest(
         urlString: String,
         method: String,
@@ -442,6 +464,50 @@ public struct JavaScriptSourceProvider: MangaSourceProvider, Sendable {
         }.value
     }
 
+    public func fetchAvailableCovers(mangaUrl: String, mangaId: String) async -> [CoverArtOption] {
+        let script = sourceConfig.scriptBody
+        let cfg = sourceConfig
+        return (try? await Task.detached(priority: .userInitiated) {
+            let challengeBox = ChallengeCaptureBox()
+            let ctx = try Self.makeContext(scriptBody: script, challengeBox: challengeBox)
+            guard let sourceObj = ctx.objectForKeyedSubscript("source"),
+                  !sourceObj.isUndefined,
+                  let fn = sourceObj.objectForKeyedSubscript("getCovers"),
+                  !fn.isUndefined else {
+                return [CoverArtOption]()
+            }
+            let result = try Self.callMethod("getCovers", on: sourceObj, args: [mangaUrl, mangaId], in: ctx, challengeBox: challengeBox, sourceName: cfg.name)
+            if let urls = result?.toObject() as? [String] {
+                return urls.enumerated().compactMap { idx, u -> CoverArtOption? in
+                    let clean = u.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !clean.isEmpty else { return nil }
+                    return CoverArtOption(
+                        id: "js-cover-\(idx)",
+                        imageUrl: clean,
+                        label: "Cover #\(idx + 1)",
+                        referer: cfg.baseUrl
+                    )
+                }
+            }
+            if let dicts = result?.toObject() as? [[String: Any]] {
+                return dicts.enumerated().compactMap { idx, item -> CoverArtOption? in
+                    let rawUrl = (item["imageUrl"] as? String) ?? (item["url"] as? String) ?? ""
+                    let clean = rawUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !clean.isEmpty else { return nil }
+                    let label = (item["label"] as? String) ?? (item["volume"] as? String) ?? "Cover #\(idx + 1)"
+                    let ref = (item["referer"] as? String) ?? cfg.baseUrl
+                    return CoverArtOption(
+                        id: "js-cover-\(idx)-\(clean.hashValue)",
+                        imageUrl: clean,
+                        label: label,
+                        referer: ref
+                    )
+                }
+            }
+            return [CoverArtOption]()
+        }.value) ?? []
+    }
+
     // MARK: - Bridge Setup
 
     private final class ChallengeCaptureBox: @unchecked Sendable {
@@ -693,31 +759,67 @@ public struct MangaDexSourceProvider: MangaSourceProvider, Sendable {
 
     public func fetchChapters(mangaUrl: String, mangaId: String) async throws -> [RemoteChapterSummary] {
         let uuid = Self.extractUUID(mangaId: mangaId, mangaUrl: mangaUrl)
-        var comps = URLComponents(string: "\(apiBase)/manga/\(uuid)/feed")!
-        comps.queryItems = [
-            URLQueryItem(name: "limit", value: "500"),
-            URLQueryItem(name: "translatedLanguage[]", value: "en"),
-            URLQueryItem(name: "includes[]", value: "scanlation_group"),
-            URLQueryItem(name: "order[chapter]", value: "desc"),
-            URLQueryItem(name: "contentRating[]", value: "safe"),
-            URLQueryItem(name: "contentRating[]", value: "suggestive"),
-            URLQueryItem(name: "contentRating[]", value: "erotica"),
-            URLQueryItem(name: "contentRating[]", value: "pornographic")
-        ]
-        guard let url = comps.url else { throw SourceRuntimeError.invalidURL(apiBase) }
+        let limit = 500
+        let maxPages = 10
+        var offset = 0
+        var allChapters: [RemoteChapterSummary] = []
+        var seenIds: Set<String> = []
 
-        let data = try await SourceHTTP.asyncData(url: url, sourceName: sourceConfig.name)
-        guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+        for _ in 0..<maxPages {
+            var comps = URLComponents(string: "\(apiBase)/manga/\(uuid)/feed")!
+            comps.queryItems = [
+                URLQueryItem(name: "limit", value: "\(limit)"),
+                URLQueryItem(name: "offset", value: "\(offset)"),
+                URLQueryItem(name: "translatedLanguage[]", value: "en"),
+                URLQueryItem(name: "includes[]", value: "scanlation_group"),
+                URLQueryItem(name: "order[chapter]", value: "desc"),
+                URLQueryItem(name: "contentRating[]", value: "safe"),
+                URLQueryItem(name: "contentRating[]", value: "suggestive"),
+                URLQueryItem(name: "contentRating[]", value: "erotica"),
+                URLQueryItem(name: "contentRating[]", value: "pornographic")
+            ]
+            guard let url = comps.url else { throw SourceRuntimeError.invalidURL(apiBase) }
+
+            let data = try await SourceHTTP.asyncData(url: url, sourceName: sourceConfig.name)
+            let parsed = Self.parseChapterFeedPage(
+                data: data,
+                seenIds: &seenIds,
+                fallbackStart: max(1, 5000 - offset)
+            )
+            allChapters.append(contentsOf: parsed.chapters)
+
+            if parsed.rawCount == 0 || offset + parsed.rawCount >= parsed.total || parsed.rawCount < limit {
+                break
+            }
+            offset += parsed.rawCount
+        }
+        return allChapters
+    }
+
+    public static func parseChapterFeedPage(
+        data: Data,
+        seenIds: inout Set<String>,
+        fallbackStart: Int = 500
+    ) -> (chapters: [RemoteChapterSummary], rawCount: Int, total: Int) {
+        guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let list = root["data"] as? [[String: Any]] else {
-            return []
+            return ([], 0, 0)
         }
 
+        let total = (root["total"] as? Int) ?? list.count
         let iso = ISO8601DateFormatter()
         var out: [RemoteChapterSummary] = []
-        var fallbackCounter = list.count
+        var fallbackCounter = fallbackStart
+
         for ch in list {
             guard let id = ch["id"] as? String,
                   let attrs = ch["attributes"] as? [String: Any] else { continue }
+            guard !seenIds.contains(id) else {
+                fallbackCounter -= 1
+                continue
+            }
+            seenIds.insert(id)
+
             let rawCh = (attrs["chapter"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
             let chStr = (rawCh?.isEmpty == false) ? rawCh! : "1"
             let num = Double(chStr) ?? Double(fallbackCounter)
@@ -746,7 +848,39 @@ public struct MangaDexSourceProvider: MangaSourceProvider, Sendable {
                 )
             )
         }
-        return out
+        return (out, list.count, total)
+    }
+
+    public func fetchAvailableCovers(mangaUrl: String, mangaId: String) async -> [CoverArtOption] {
+        let uuid = Self.extractUUID(mangaId: mangaId, mangaUrl: mangaUrl)
+        guard uuid.count >= 32 && uuid.contains("-") else { return [] }
+        var comps = URLComponents(string: "\(apiBase)/cover")!
+        comps.queryItems = [
+            URLQueryItem(name: "manga[]", value: uuid),
+            URLQueryItem(name: "limit", value: "40"),
+            URLQueryItem(name: "order[volume]", value: "asc")
+        ]
+        guard let url = comps.url,
+              let data = try? await SourceHTTP.asyncData(url: url, sourceName: sourceConfig.name),
+              let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let list = root["data"] as? [[String: Any]] else {
+            return []
+        }
+
+        return list.enumerated().compactMap { idx, entry in
+            guard let id = entry["id"] as? String,
+                  let attrs = entry["attributes"] as? [String: Any],
+                  let fileName = attrs["fileName"] as? String,
+                  !fileName.isEmpty else { return nil }
+            let vol = (attrs["volume"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let label = vol.isEmpty ? "Cover #\(idx + 1)" : "Vol. \(vol)"
+            return CoverArtOption(
+                id: id,
+                imageUrl: "https://uploads.mangadex.org/covers/\(uuid)/\(fileName).512.jpg",
+                label: label,
+                referer: "https://mangadex.org/"
+            )
+        }
     }
 
     public func fetchPages(chapterUrl: String, chapterId: String) async throws -> [RemotePage] {
@@ -795,7 +929,11 @@ public struct OPDSSourceProvider: MangaSourceProvider, Sendable {
         guard let url = URL(string: sourceConfig.baseUrl) else {
             throw SourceRuntimeError.invalidURL(sourceConfig.baseUrl)
         }
-        let data = try await SourceHTTP.asyncData(url: url, sourceName: sourceConfig.name)
+        let data = try await SourceHTTP.asyncData(
+            url: url,
+            headers: SourceHTTP.authHeaders(for: sourceConfig),
+            sourceName: sourceConfig.name
+        )
         let xml = String(data: data, encoding: .utf8) ?? ""
         let entries = matches(in: xml, pattern: "<entry>([\\s\\S]*?)</entry>")
         let q = query.query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -876,6 +1014,344 @@ private extension Array {
     }
 }
 
+// MARK: - Self-Hosted Komga REST API Provider
+
+public struct KomgaSourceProvider: MangaSourceProvider, Sendable {
+    public let sourceConfig: SourceConfigRecord
+
+    public init(sourceConfig: SourceConfigRecord) {
+        self.sourceConfig = sourceConfig
+    }
+
+    private var cleanBase: String {
+        var b = sourceConfig.baseUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+        while b.hasSuffix("/") { b.removeLast() }
+        if let range = b.range(of: "/opds/", options: .caseInsensitive) {
+            b = String(b[..<range.lowerBound])
+        }
+        return b
+    }
+
+    public func fetchFeed(query: SourceSearchQuery) async throws -> [RemoteMangaSummary] {
+        guard var comps = URLComponents(string: "\(cleanBase)/api/v1/series") else {
+            throw SourceRuntimeError.invalidURL(sourceConfig.baseUrl)
+        }
+        var items: [URLQueryItem] = [
+            URLQueryItem(name: "page", value: "\(max(0, query.page - 1))"),
+            URLQueryItem(name: "size", value: "25")
+        ]
+        let trimmed = query.query.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty {
+            items.append(URLQueryItem(name: "search", value: trimmed))
+        }
+        if query.sort == .latest {
+            items.append(URLQueryItem(name: "sort", value: "lastModified,desc"))
+        } else {
+            items.append(URLQueryItem(name: "sort", value: "metadata.titleSort,asc"))
+        }
+        comps.queryItems = items
+        guard let url = comps.url else { throw SourceRuntimeError.invalidURL(sourceConfig.baseUrl) }
+
+        let data = try await SourceHTTP.asyncData(
+            url: url,
+            headers: SourceHTTP.authHeaders(for: sourceConfig),
+            sourceName: sourceConfig.name
+        )
+        return Self.parseSeriesResponse(data, sourceConfig: sourceConfig)
+    }
+
+    public func fetchChapters(mangaUrl: String, mangaId: String) async throws -> [RemoteChapterSummary] {
+        let seriesId = Self.extractID(mangaId: mangaId, mangaUrl: mangaUrl)
+        guard var comps = URLComponents(string: "\(cleanBase)/api/v1/series/\(seriesId)/books") else {
+            throw SourceRuntimeError.invalidURL(mangaUrl)
+        }
+        comps.queryItems = [
+            URLQueryItem(name: "size", value: "500"),
+            URLQueryItem(name: "sort", value: "metadata.numberSort,desc")
+        ]
+        guard let url = comps.url else { throw SourceRuntimeError.invalidURL(mangaUrl) }
+
+        let data = try await SourceHTTP.asyncData(
+            url: url,
+            headers: SourceHTTP.authHeaders(for: sourceConfig),
+            sourceName: sourceConfig.name
+        )
+        return Self.parseBooksResponse(data)
+    }
+
+    public func fetchPages(chapterUrl: String, chapterId: String) async throws -> [RemotePage] {
+        let bookId = Self.extractID(mangaId: chapterId, mangaUrl: chapterUrl)
+        guard let url = URL(string: "\(cleanBase)/api/v1/books/\(bookId)/pages") else {
+            throw SourceRuntimeError.invalidURL(chapterUrl)
+        }
+        let data = try await SourceHTTP.asyncData(
+            url: url,
+            headers: SourceHTTP.authHeaders(for: sourceConfig),
+            sourceName: sourceConfig.name
+        )
+        return Self.parsePagesResponse(data, bookId: bookId, sourceConfig: sourceConfig)
+    }
+
+    public func fetchAvailableCovers(mangaUrl: String, mangaId: String) async -> [CoverArtOption] {
+        guard let books = try? await fetchChapters(mangaUrl: mangaUrl, mangaId: mangaId) else {
+            return []
+        }
+        return books.prefix(30).map { book in
+            CoverArtOption(
+                id: "komga-book-\(book.id)",
+                imageUrl: "\(cleanBase)/api/v1/books/\(book.url)/thumbnail",
+                label: book.name,
+                referer: cleanBase
+            )
+        }
+    }
+
+    public static func parseSeriesResponse(_ data: Data, sourceConfig: SourceConfigRecord) -> [RemoteMangaSummary] {
+        guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let content = root["content"] as? [[String: Any]] else {
+            return []
+        }
+        var base = sourceConfig.baseUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+        while base.hasSuffix("/") { base.removeLast() }
+
+        return content.compactMap { entry in
+            guard let id = entry["id"] as? String else { return nil }
+            let meta = (entry["metadata"] as? [String: Any]) ?? [:]
+            let title = (meta["title"] as? String) ?? (entry["name"] as? String) ?? id
+            let summary = (meta["summary"] as? String) ?? ""
+            let statusRaw = (meta["status"] as? String) ?? "ONGOING"
+            let genres = (meta["genres"] as? [String]) ?? []
+            let booksCount = (entry["booksCount"] as? Int) ?? 0
+            let ageRating = (meta["ageRating"] as? Int) ?? 0
+
+            return RemoteMangaSummary(
+                id: id,
+                sourceId: sourceConfig.id,
+                sourceName: sourceConfig.name,
+                url: id,
+                siteUrl: "\(base)/series/\(id)",
+                title: title,
+                author: (meta["publisher"] as? String) ?? "Komga",
+                synopsis: summary,
+                genres: genres,
+                themes: (meta["tags"] as? [String]) ?? [],
+                status: statusRaw.capitalized,
+                coverUrl: "\(base)/api/v1/series/\(id)/thumbnail",
+                isNSFW: ageRating >= 18,
+                referer: base,
+                lastChapterNumber: booksCount > 0 ? Double(booksCount) : nil
+            )
+        }
+    }
+
+    public static func parseBooksResponse(_ data: Data) -> [RemoteChapterSummary] {
+        guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let content = root["content"] as? [[String: Any]] else {
+            return []
+        }
+        let iso = ISO8601DateFormatter()
+        return content.enumerated().compactMap { idx, entry in
+            guard let id = entry["id"] as? String else { return nil }
+            let meta = (entry["metadata"] as? [String: Any]) ?? [:]
+            let media = (entry["media"] as? [String: Any]) ?? [:]
+            let numSort = (meta["numberSort"] as? Double) ?? Double(content.count - idx)
+            let title = (meta["title"] as? String) ?? (entry["name"] as? String) ?? "Book \(idx + 1)"
+            let pagesCount = max(1, (media["pagesCount"] as? Int) ?? 1)
+            let published = (meta["releaseDate"] as? String).flatMap { iso.date(from: $0) } ?? Date()
+
+            return RemoteChapterSummary(
+                id: id,
+                url: id,
+                name: title,
+                chapterNumber: numSort,
+                scanlator: "Komga",
+                uploadedAt: published,
+                pageCount: pagesCount
+            )
+        }
+    }
+
+    public static func parsePagesResponse(
+        _ data: Data,
+        bookId: String,
+        sourceConfig: SourceConfigRecord
+    ) -> [RemotePage] {
+        guard let list = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else {
+            return []
+        }
+        var base = sourceConfig.baseUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+        while base.hasSuffix("/") { base.removeLast() }
+        let headers = SourceHTTP.authHeaders(for: sourceConfig)
+
+        return list.enumerated().map { idx, page in
+            let num = (page["number"] as? Int) ?? (idx + 1)
+            return RemotePage(
+                index: num,
+                imageUrl: "\(base)/api/v1/books/\(bookId)/pages/\(num)",
+                headers: headers
+            )
+        }
+    }
+
+    private static func extractID(mangaId: String, mangaUrl: String) -> String {
+        if !mangaUrl.isEmpty && !mangaUrl.contains("/") {
+            return mangaUrl
+        }
+        let cleaned = mangaId.components(separatedBy: "::").last ?? mangaId
+        return cleaned.split(separator: "/").last.map(String.init) ?? cleaned
+    }
+}
+
+// MARK: - Self-Hosted Suwayomi (Tachidesk) REST API Provider
+
+public struct SuwayomiSourceProvider: MangaSourceProvider, Sendable {
+    public let sourceConfig: SourceConfigRecord
+
+    public init(sourceConfig: SourceConfigRecord) {
+        self.sourceConfig = sourceConfig
+    }
+
+    private var cleanBase: String {
+        var b = sourceConfig.baseUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+        while b.hasSuffix("/") { b.removeLast() }
+        return b
+    }
+
+    public func fetchFeed(query: SourceSearchQuery) async throws -> [RemoteMangaSummary] {
+        let headers = SourceHTTP.authHeaders(for: sourceConfig)
+        let candidatePaths = [
+            "\(cleanBase)/api/v1/category/0",
+            "\(cleanBase)/api/v1/manga/list"
+        ]
+        var listData: Data?
+        for path in candidatePaths {
+            if let url = URL(string: path),
+               let d = try? await SourceHTTP.asyncData(url: url, headers: headers, sourceName: sourceConfig.name) {
+                listData = d
+                break
+            }
+        }
+        guard let data = listData else {
+            throw SourceRuntimeError.networkFailure("Could not reach Suwayomi at \(cleanBase)")
+        }
+        let all = Self.parseMangaListResponse(data, sourceConfig: sourceConfig)
+        let q = query.query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !q.isEmpty else { return all }
+        return all.filter { $0.title.lowercased().contains(q) || $0.author.lowercased().contains(q) }
+    }
+
+    public func fetchChapters(mangaUrl: String, mangaId: String) async throws -> [RemoteChapterSummary] {
+        let id = Self.extractMangaId(mangaId: mangaId, mangaUrl: mangaUrl)
+        guard let url = URL(string: "\(cleanBase)/api/v1/manga/\(id)/chapters?onlineFetch=false") else {
+            throw SourceRuntimeError.invalidURL(mangaUrl)
+        }
+        let data = try await SourceHTTP.asyncData(
+            url: url,
+            headers: SourceHTTP.authHeaders(for: sourceConfig),
+            sourceName: sourceConfig.name
+        )
+        return Self.parseChaptersResponse(data, mangaId: id)
+    }
+
+    public func fetchPages(chapterUrl: String, chapterId: String) async throws -> [RemotePage] {
+        let parts = chapterUrl.components(separatedBy: "::")
+        let mangaId: String
+        let chIndex: String
+        var pageCount: Int
+        if parts.count >= 2 {
+            mangaId = parts[0]
+            chIndex = parts[1]
+            pageCount = parts.count >= 3 ? (Int(parts[2]) ?? 0) : 0
+        } else {
+            let tail = chapterId.components(separatedBy: "::")
+            mangaId = tail.first ?? "0"
+            chIndex = tail.last ?? chapterUrl
+            pageCount = 0
+        }
+
+        let headers = SourceHTTP.authHeaders(for: sourceConfig)
+        if pageCount <= 0,
+           let metaURL = URL(string: "\(cleanBase)/api/v1/manga/\(mangaId)/chapter/\(chIndex)"),
+           let data = try? await SourceHTTP.asyncData(url: metaURL, headers: headers, sourceName: sourceConfig.name),
+           let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+            pageCount = (obj["pageCount"] as? Int) ?? 0
+        }
+        guard pageCount > 0 else { return [] }
+
+        return (0..<pageCount).map { idx in
+            RemotePage(
+                index: idx + 1,
+                imageUrl: "\(cleanBase)/api/v1/manga/\(mangaId)/chapter/\(chIndex)/page/\(idx)",
+                headers: headers
+            )
+        }
+    }
+
+    public static func parseMangaListResponse(_ data: Data, sourceConfig: SourceConfigRecord) -> [RemoteMangaSummary] {
+        guard let list = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else {
+            return []
+        }
+        var base = sourceConfig.baseUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+        while base.hasSuffix("/") { base.removeLast() }
+
+        return list.compactMap { item in
+            let idVal = (item["id"] as? Int).map(String.init) ?? (item["id"] as? String)
+            guard let id = idVal, let title = item["title"] as? String else { return nil }
+            let rawThumb = (item["thumbnailUrl"] as? String) ?? "/api/v1/manga/\(id)/thumbnail"
+            let coverUrl = rawThumb.hasPrefix("http") ? rawThumb : "\(base)\(rawThumb.hasPrefix("/") ? "" : "/")\(rawThumb)"
+            let genres = (item["genre"] as? [String]) ?? []
+
+            return RemoteMangaSummary(
+                id: id,
+                sourceId: sourceConfig.id,
+                sourceName: sourceConfig.name,
+                url: id,
+                siteUrl: "\(base)/manga/\(id)",
+                title: title,
+                author: (item["author"] as? String) ?? "Suwayomi",
+                synopsis: (item["description"] as? String) ?? "",
+                genres: genres,
+                status: ((item["status"] as? String) ?? "Ongoing").capitalized,
+                coverUrl: coverUrl,
+                isNSFW: false,
+                referer: base
+            )
+        }
+    }
+
+    public static func parseChaptersResponse(_ data: Data, mangaId: String) -> [RemoteChapterSummary] {
+        guard let list = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else {
+            return []
+        }
+        return list.enumerated().map { idx, ch in
+            let indexInt = (ch["index"] as? Int) ?? (idx + 1)
+            let num = (ch["chapterNumber"] as? Double) ?? Double(indexInt)
+            let name = (ch["name"] as? String) ?? "Chapter \(indexInt)"
+            let pages = max(0, (ch["pageCount"] as? Int) ?? 0)
+            let uploadMs = (ch["uploadDate"] as? Double) ?? (ch["uploadDate"] as? Int).map(Double.init) ?? 0
+            let date = uploadMs > 0 ? Date(timeIntervalSince1970: uploadMs / 1000.0) : Date()
+
+            return RemoteChapterSummary(
+                id: "\(mangaId)-\(indexInt)",
+                url: "\(mangaId)::\(indexInt)::\(pages)",
+                name: name,
+                chapterNumber: num,
+                scanlator: (ch["scanlator"] as? String) ?? "Suwayomi",
+                uploadedAt: date,
+                pageCount: max(1, pages)
+            )
+        }
+    }
+
+    private static func extractMangaId(mangaId: String, mangaUrl: String) -> String {
+        if !mangaUrl.isEmpty && !mangaUrl.contains("/") {
+            return mangaUrl
+        }
+        let tail = mangaId.components(separatedBy: "::").last ?? mangaId
+        return tail.split(separator: "/").last.map(String.init) ?? tail
+    }
+}
+
 // MARK: - Unified Source Engine
 
 public struct SourceEngine: Sendable {
@@ -889,7 +1365,7 @@ public struct SourceEngine: Sendable {
         if rt == "MANGADEX" || source.baseUrl.lowercased().contains("mangadex.org") {
             return true
         }
-        if rt == "OPDS" && !source.baseUrl.contains(".example") {
+        if (rt == "OPDS" || rt == "KOMGA" || rt == "KOMGA API" || rt == "SUWAYOMI") && !source.baseUrl.contains(".example") {
             return true
         }
         return false
@@ -902,6 +1378,12 @@ public struct SourceEngine: Sendable {
         let rt = source.runtime.uppercased()
         if rt == "MANGADEX" || source.baseUrl.lowercased().contains("mangadex.org") {
             return MangaDexSourceProvider(sourceConfig: source)
+        }
+        if rt == "KOMGA" || rt == "KOMGA API" {
+            return KomgaSourceProvider(sourceConfig: source)
+        }
+        if rt == "SUWAYOMI" {
+            return SuwayomiSourceProvider(sourceConfig: source)
         }
         if rt == "OPDS" {
             return OPDSSourceProvider(sourceConfig: source)

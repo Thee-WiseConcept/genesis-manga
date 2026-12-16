@@ -168,6 +168,16 @@ public final class DatabaseManager: Sendable {
             }
             try db.create(index: "idx_tracker_manga_service", on: "tracker_link", columns: ["mangaId", "service"], unique: true)
         }
+
+        migrator.registerMigration("v6_covers_and_server_auth") { db in
+            try db.alter(table: "manga") { t in
+                t.add(column: "customCoverPath", .text)
+            }
+            try db.alter(table: "source_config") { t in
+                t.add(column: "authUsername", .text).notNull().defaults(to: "")
+                t.add(column: "authSecret", .text).notNull().defaults(to: "")
+            }
+        }
         try migrator.migrate(dbQueue)
     }
 
@@ -515,9 +525,22 @@ public final class DatabaseManager: Sendable {
         }
     }
 
+    public func updateCustomCover(mangaId: String, customCoverPath: String?) throws {
+        try dbQueue.write { db in
+            try db.execute(
+                sql: "UPDATE manga SET customCoverPath = ? WHERE id = ?",
+                arguments: [customCoverPath, mangaId]
+            )
+        }
+    }
+
     public func upsertManga(_ manga: MangaRecord, chapters: [ChapterRecord] = [], categoryIds: [String] = []) throws {
         try dbQueue.write { db in
-            try manga.save(db)
+            var copy = manga
+            if copy.customCoverPath == nil, let existing = try MangaRecord.fetchOne(db, key: manga.id) {
+                copy.customCoverPath = existing.customCoverPath
+            }
+            try copy.save(db)
             for ch in chapters {
                 try ch.save(db)
             }
@@ -621,7 +644,9 @@ public final class DatabaseManager: Sendable {
         isNSFW: Bool = false,
         repoUrl: String = "",
         scriptUrl: String = "",
-        scriptBody: String = ""
+        scriptBody: String = "",
+        authUsername: String = "",
+        authSecret: String = ""
     ) throws -> SourceConfigRecord {
         let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
         let trimmedURL = repoURL.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -641,7 +666,9 @@ public final class DatabaseManager: Sendable {
             accentHex: "#FF3B5C",
             repoUrl: repoUrl,
             scriptUrl: scriptUrl,
-            scriptBody: scriptBody
+            scriptBody: scriptBody,
+            authUsername: authUsername.trimmingCharacters(in: .whitespacesAndNewlines),
+            authSecret: authSecret.trimmingCharacters(in: .whitespacesAndNewlines)
         )
         try dbQueue.write { db in
             try rec.save(db)
@@ -800,6 +827,9 @@ public final class DatabaseManager: Sendable {
             merged.readingModeOverride = source.readingModeOverride
             merged.lastReadAt = source.lastReadAt ?? targetManga.lastReadAt
             merged.totalChapters = max(targetManga.totalChapters, source.readChapters)
+            if merged.customCoverPath == nil {
+                merged.customCoverPath = source.customCoverPath
+            }
             try merged.save(db)
 
             let catIds = try CategoryMangaRecord

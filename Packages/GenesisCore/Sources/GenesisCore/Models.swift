@@ -163,6 +163,7 @@ public struct MangaRecord: Codable, FetchableRecord, PersistableRecord, TableRec
     public var totalMinutesRead: Double
     public var localArchivePath: String?
     public var lastChapterNumber: Double?
+    public var customCoverPath: String?
 
     public init(
         id: String = UUID().uuidString,
@@ -191,7 +192,8 @@ public struct MangaRecord: Codable, FetchableRecord, PersistableRecord, TableRec
         totalPages: Int = 24,
         totalMinutesRead: Double = 0,
         localArchivePath: String? = nil,
-        lastChapterNumber: Double? = nil
+        lastChapterNumber: Double? = nil,
+        customCoverPath: String? = nil
     ) {
         self.id = id
         self.sourceId = sourceId
@@ -220,6 +222,14 @@ public struct MangaRecord: Codable, FetchableRecord, PersistableRecord, TableRec
         self.totalMinutesRead = totalMinutesRead
         self.localArchivePath = localArchivePath
         self.lastChapterNumber = lastChapterNumber
+        self.customCoverPath = customCoverPath
+    }
+
+    public var effectiveCoverLocation: String {
+        if let custom = customCoverPath?.trimmingCharacters(in: .whitespacesAndNewlines), !custom.isEmpty {
+            return custom
+        }
+        return coverUrl
     }
 
     public var genres: [String] {
@@ -466,6 +476,8 @@ public struct SourceConfigRecord: Codable, FetchableRecord, PersistableRecord, T
     public var repoUrl: String
     public var scriptUrl: String
     public var scriptBody: String
+    public var authUsername: String
+    public var authSecret: String
 
     public init(
         id: String,
@@ -481,7 +493,9 @@ public struct SourceConfigRecord: Codable, FetchableRecord, PersistableRecord, T
         accentHex: String = "#D93648",
         repoUrl: String = "",
         scriptUrl: String = "",
-        scriptBody: String = ""
+        scriptBody: String = "",
+        authUsername: String = "",
+        authSecret: String = ""
     ) {
         self.id = id
         self.name = name
@@ -497,6 +511,27 @@ public struct SourceConfigRecord: Codable, FetchableRecord, PersistableRecord, T
         self.repoUrl = repoUrl
         self.scriptUrl = scriptUrl
         self.scriptBody = scriptBody
+        self.authUsername = authUsername
+        self.authSecret = authSecret
+    }
+}
+
+public struct CoverArtOption: Identifiable, Hashable, Sendable {
+    public let id: String
+    public let imageUrl: String
+    public let label: String
+    public let referer: String
+
+    public init(
+        id: String = UUID().uuidString,
+        imageUrl: String,
+        label: String,
+        referer: String = ""
+    ) {
+        self.id = id
+        self.imageUrl = imageUrl
+        self.label = label
+        self.referer = referer
     }
 }
 

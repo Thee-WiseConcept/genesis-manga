@@ -22,6 +22,8 @@ public final class AppStore {
     public let sourceEngine = SourceEngine()
     public let downloadManager = OfflineDownloadManager()
     public let trackerService = TrackerService()
+    public let cloudSyncService = CloudSyncService()
+    private let oauthCoordinator = TrackerOAuthCoordinator()
 
     // Navigation & Sheets
     public var activeTab: RootTab = .home
@@ -112,6 +114,40 @@ public final class AppStore {
     public var malUsername: String {
         didSet { UserDefaults.standard.set(malUsername, forKey: "genesis.tracker.mal.username") }
     }
+    public var aniListClientId: String {
+        didSet { UserDefaults.standard.set(aniListClientId, forKey: "genesis.tracker.anilist.clientId") }
+    }
+    public var malClientId: String {
+        didSet { UserDefaults.standard.set(malClientId, forKey: "genesis.tracker.mal.clientId") }
+    }
+    public var malRefreshToken: String {
+        didSet { UserDefaults.standard.set(malRefreshToken, forKey: "genesis.tracker.mal.refreshToken") }
+    }
+    public var malTokenExpiresAt: Double {
+        didSet { UserDefaults.standard.set(malTokenExpiresAt, forKey: "genesis.tracker.mal.expiresAt") }
+    }
+    public var backgroundRefreshEnabled: Bool {
+        didSet { UserDefaults.standard.set(backgroundRefreshEnabled, forKey: "genesis.backgroundRefreshEnabled") }
+    }
+    public var newChapterNotificationsEnabled: Bool {
+        didSet { UserDefaults.standard.set(newChapterNotificationsEnabled, forKey: "genesis.newChapterNotifications") }
+    }
+    public var webDAVURL: String {
+        didSet { UserDefaults.standard.set(webDAVURL, forKey: "genesis.sync.webdav.url") }
+    }
+    public var webDAVUsername: String {
+        didSet { UserDefaults.standard.set(webDAVUsername, forKey: "genesis.sync.webdav.user") }
+    }
+    public var webDAVPassword: String {
+        didSet { UserDefaults.standard.set(webDAVPassword, forKey: "genesis.sync.webdav.pass") }
+    }
+    public var cloudAutoSyncOnLaunch: Bool {
+        didSet { UserDefaults.standard.set(cloudAutoSyncOnLaunch, forKey: "genesis.sync.autoOnLaunch") }
+    }
+    public var lastCloudSyncLabel: String {
+        didSet { UserDefaults.standard.set(lastCloudSyncLabel, forKey: "genesis.sync.lastLabel") }
+    }
+    public var isSyncingCloud: Bool = false
     public var readerCropBorders: Bool = false
     public var readerAutoScroll: Bool = false
 
@@ -258,8 +294,31 @@ public final class AppStore {
         self.aniListUsername = UserDefaults.standard.string(forKey: "genesis.tracker.anilist.username") ?? ""
         self.malToken = UserDefaults.standard.string(forKey: "genesis.tracker.mal.token") ?? ""
         self.malUsername = UserDefaults.standard.string(forKey: "genesis.tracker.mal.username") ?? ""
+        self.aniListClientId = UserDefaults.standard.string(forKey: "genesis.tracker.anilist.clientId") ?? ""
+        self.malClientId = UserDefaults.standard.string(forKey: "genesis.tracker.mal.clientId") ?? ""
+        self.malRefreshToken = UserDefaults.standard.string(forKey: "genesis.tracker.mal.refreshToken") ?? ""
+        self.malTokenExpiresAt = UserDefaults.standard.double(forKey: "genesis.tracker.mal.expiresAt")
+        if UserDefaults.standard.object(forKey: "genesis.backgroundRefreshEnabled") != nil {
+            self.backgroundRefreshEnabled = UserDefaults.standard.bool(forKey: "genesis.backgroundRefreshEnabled")
+        } else {
+            self.backgroundRefreshEnabled = true
+        }
+        self.newChapterNotificationsEnabled = UserDefaults.standard.bool(forKey: "genesis.newChapterNotifications")
+        self.webDAVURL = UserDefaults.standard.string(forKey: "genesis.sync.webdav.url") ?? ""
+        self.webDAVUsername = UserDefaults.standard.string(forKey: "genesis.sync.webdav.user") ?? ""
+        self.webDAVPassword = UserDefaults.standard.string(forKey: "genesis.sync.webdav.pass") ?? ""
+        self.cloudAutoSyncOnLaunch = UserDefaults.standard.bool(forKey: "genesis.sync.autoOnLaunch")
+        self.lastCloudSyncLabel = UserDefaults.standard.string(forKey: "genesis.sync.lastLabel") ?? ""
 
         loadAll()
+
+        CoverImageCache.shared.authHeaderProvider = { [weak self] sourceId in
+            guard let self,
+                  let src = self.sources.first(where: { $0.id == sourceId }) else {
+                return [:]
+            }
+            return SourceHTTP.authHeaders(for: src)
+        }
 
         let args = CommandLine.arguments
         if let idx = args.firstIndex(of: "--tab"), args.indices.contains(idx + 1) {
@@ -833,17 +892,20 @@ public final class AppStore {
         return drops.sorted { $0.chapter.uploadedAt > $1.chapter.uploadedAt }
     }
 
-    public func checkLibraryUpdates() async {
+    public func checkLibraryUpdates(silent: Bool = false) async {
         guard !isUpdatingLibrary else { return }
         let liveTitles = libraryManga.filter { isLiveManga($0) }
         guard !liveTitles.isEmpty else {
             libraryUpdateStatusText = "No live library titles to refresh"
-            showToast("Add live manga to Library to check updates")
+            if !silent {
+                showToast("Add live manga to Library to check updates")
+            }
             return
         }
         isUpdatingLibrary = true
         defer { isUpdatingLibrary = false }
         var newDropsCount = 0
+        var updatedTitles: [String] = []
         for (idx, item) in liveTitles.enumerated() {
             libraryUpdateStatusText = "Checking \(idx + 1)/\(liveTitles.count): \(item.title)..."
             let before = chapters(for: item.id).count
@@ -857,14 +919,40 @@ public final class AppStore {
             let after = chapters(for: item.id).count
             if after > before {
                 newDropsCount += (after - before)
+                updatedTitles.append(item.title)
             }
         }
         loadAll()
         libraryUpdateStatusText = newDropsCount > 0
             ? "Found \(newDropsCount) new chapter(s)"
             : "Library up to date"
-        Haptics.success()
-        showToast(libraryUpdateStatusText)
+        if newDropsCount > 0 && newChapterNotificationsEnabled {
+            BackgroundRefreshManager.shared.postNewChaptersNotification(
+                count: newDropsCount,
+                titles: updatedTitles
+            )
+        }
+        if !silent {
+            Haptics.success()
+            showToast(libraryUpdateStatusText)
+        }
+    }
+
+    public func performBackgroundLibraryRefresh() async -> Int {
+        let beforeUnread = libraryManga.reduce(0) { $0 + $1.unreadCount }
+        await checkLibraryUpdates(silent: true)
+        let afterUnread = libraryManga.reduce(0) { $0 + $1.unreadCount }
+        return max(0, afterUnread - beforeUnread)
+    }
+
+    public func setNotificationsEnabled(_ enabled: Bool) async {
+        if enabled {
+            let granted = await BackgroundRefreshManager.shared.requestNotificationPermission()
+            newChapterNotificationsEnabled = granted
+            showToast(granted ? "Chapter notifications enabled" : "Allow notifications in iOS Settings")
+        } else {
+            newChapterNotificationsEnabled = false
+        }
     }
 
     public func checkAllSourcesHealth() async {
@@ -1080,8 +1168,266 @@ public final class AppStore {
 
     public func disconnectMAL() {
         malToken = ""
+        malRefreshToken = ""
+        malTokenExpiresAt = 0
         malUsername = ""
         showToast("Disconnected MyAnimeList")
+    }
+
+    public func signInAniListOAuth() async {
+        let clientId = aniListClientId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clientId.isEmpty,
+              let authURL = TrackerService.buildAniListAuthorizeURL(clientId: clientId) else {
+            showToast("Enter your AniList App Client ID first (Redirect URI: genesis://oauth/anilist)")
+            return
+        }
+        do {
+            let callbackURL = try await oauthCoordinator.authenticate(url: authURL, callbackScheme: "genesis")
+            guard let token = TrackerService.parseAniListCallbackToken(from: callbackURL) else {
+                showToast("AniList callback did not include an access token.")
+                return
+            }
+            await connectAniList(token: token)
+        } catch {
+            showToast("AniList OAuth cancelled or failed: \(error.localizedDescription)")
+        }
+    }
+
+    public func signInMALOAuth() async {
+        let clientId = malClientId.trimmingCharacters(in: .whitespacesAndNewlines)
+        let verifier = TrackerService.generatePKCEVerifier()
+        guard !clientId.isEmpty,
+              let authURL = TrackerService.buildMALAuthorizeURL(clientId: clientId, codeChallenge: verifier) else {
+            showToast("Enter your MyAnimeList Client ID first (Redirect URI: genesis://oauth/mal)")
+            return
+        }
+        do {
+            let callbackURL = try await oauthCoordinator.authenticate(url: authURL, callbackScheme: "genesis")
+            guard let code = TrackerService.parseMALCallbackCode(from: callbackURL) else {
+                showToast("MyAnimeList callback did not include an authorization code.")
+                return
+            }
+            let tokens = try await trackerService.exchangeMALCode(
+                clientId: clientId,
+                code: code,
+                codeVerifier: verifier
+            )
+            malRefreshToken = tokens.refreshToken
+            malTokenExpiresAt = Date().timeIntervalSince1970 + Double(tokens.expiresIn)
+            await connectMAL(token: tokens.accessToken)
+        } catch {
+            showToast("MyAnimeList OAuth error: \(error.localizedDescription)")
+        }
+    }
+
+    public func refreshMALTokenIfNeeded(force: Bool = false) async {
+        let refresh = malRefreshToken.trimmingCharacters(in: .whitespacesAndNewlines)
+        let clientId = malClientId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !refresh.isEmpty, !clientId.isEmpty else { return }
+        if !force && malTokenExpiresAt > 0 && Date().timeIntervalSince1970 < malTokenExpiresAt - 3600 {
+            return
+        }
+        do {
+            let tokens = try await trackerService.refreshMALToken(clientId: clientId, refreshToken: refresh)
+            malToken = tokens.accessToken
+            malRefreshToken = tokens.refreshToken
+            malTokenExpiresAt = Date().timeIntervalSince1970 + Double(tokens.expiresIn)
+            if force {
+                Haptics.success()
+                showToast("Refreshed MyAnimeList session")
+            }
+        } catch {
+            if force {
+                showToast("MAL refresh failed: \(error.localizedDescription)")
+            }
+        }
+    }
+
+    // MARK: - Custom Cover Art & Multi-Cover Lookup
+
+    public func fetchAvailableCovers(for manga: MangaRecord) async -> [CoverArtOption] {
+        var options: [CoverArtOption] = []
+        var seenUrls: Set<String> = []
+
+        func appendUnique(_ opt: CoverArtOption) {
+            let clean = opt.imageUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !clean.isEmpty, !seenUrls.contains(clean) else { return }
+            seenUrls.insert(clean)
+            options.append(opt)
+        }
+
+        if !manga.coverUrl.isEmpty {
+            appendUnique(
+                CoverArtOption(
+                    id: "default-\(manga.id)",
+                    imageUrl: manga.coverUrl,
+                    label: "Default (\(manga.sourceName))",
+                    referer: manga.siteUrl
+                )
+            )
+        }
+
+        if let src = sources.first(where: { $0.id == manga.sourceId }),
+           let provider = try? sourceEngine.provider(for: src) {
+            let sourceCovers = await provider.fetchAvailableCovers(mangaUrl: manga.url, mangaId: manga.id)
+            for cov in sourceCovers {
+                appendUnique(cov)
+            }
+        }
+
+        let aniListCovers = await trackerService.fetchAniListCoverArt(for: manga.title)
+        for cov in aniListCovers {
+            appendUnique(cov)
+        }
+
+        return options
+    }
+
+    public func setCustomCoverImageData(_ data: Data, for manga: MangaRecord) {
+        do {
+            let filename = try CoverImageCache.shared.saveCustomCoverData(data, mangaId: manga.id)
+            CoverImageCache.shared.deleteCustomCoverIfLocal(manga.customCoverPath)
+            if !allManga.contains(where: { $0.id == manga.id }) {
+                try db.upsertManga(manga)
+            }
+            try db.updateCustomCover(mangaId: manga.id, customCoverPath: filename)
+            loadAll()
+            Haptics.success()
+            showToast("Updated cover art for \(manga.title)")
+        } catch {
+            showToast("Could not set cover: \(error.localizedDescription)")
+        }
+    }
+
+    public func setCustomCoverURL(_ urlString: String, for manga: MangaRecord) {
+        let trimmed = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let url = URL(string: trimmed),
+              let scheme = url.scheme?.lowercased(),
+              scheme == "http" || scheme == "https" else {
+            showToast("Enter a valid http/https image URL")
+            return
+        }
+        do {
+            CoverImageCache.shared.deleteCustomCoverIfLocal(manga.customCoverPath)
+            if !allManga.contains(where: { $0.id == manga.id }) {
+                try db.upsertManga(manga)
+            }
+            try db.updateCustomCover(mangaId: manga.id, customCoverPath: trimmed)
+            loadAll()
+            Haptics.success()
+            showToast("Applied cover art for \(manga.title)")
+        } catch {
+            showToast("Could not save cover URL.")
+        }
+    }
+
+    public func resetCustomCover(for manga: MangaRecord) {
+        CoverImageCache.shared.deleteCustomCoverIfLocal(manga.customCoverPath)
+        try? db.updateCustomCover(mangaId: manga.id, customCoverPath: nil)
+        loadAll()
+        Haptics.lightTap()
+        showToast("Restored default cover art")
+    }
+
+    public func totalCoverCacheBytes() -> Int64 {
+        CoverImageCache.shared.totalRemoteCoverCacheBytes()
+    }
+
+    public func clearCoverCache() {
+        CoverImageCache.shared.clearRemoteDiskCache()
+        Haptics.lightTap()
+        showToast("Cleared cached cover images")
+    }
+
+    // MARK: - Two-Way Cloud & Folder Sync
+
+    private var syncDeviceId: String {
+        let key = "genesis.deviceSyncId"
+        if let existing = UserDefaults.standard.string(forKey: key), !existing.isEmpty {
+            return existing
+        }
+        let fresh = UUID().uuidString
+        UserDefaults.standard.set(fresh, forKey: key)
+        return fresh
+    }
+
+    public func syncWebDAVNow(silent: Bool = false) async {
+        let cleanURL = webDAVURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanURL.isEmpty else {
+            if !silent { showToast("Enter your WebDAV server URL first.") }
+            return
+        }
+        guard !isSyncingCloud else { return }
+        isSyncingCloud = true
+        defer { isSyncingCloud = false }
+
+        do {
+            let cfg = WebDAVSyncConfig(
+                serverURL: cleanURL,
+                username: webDAVUsername,
+                password: webDAVPassword
+            )
+            let result = try await cloudSyncService.syncWebDAV(config: cfg, db: db, deviceId: syncDeviceId)
+            loadAll()
+            lastCloudSyncLabel = "WebDAV · \(result.syncedAt.formatted(date: .abbreviated, time: .shortened)) (\(result.addedTitles) added, \(result.updatedTitles) updated)"
+            if !silent {
+                Haptics.success()
+                showToast("Synced with WebDAV (\(result.totalLibraryCount) titles)")
+            }
+        } catch {
+            if !silent {
+                showToast("WebDAV sync failed: \(error.localizedDescription)")
+            }
+        }
+    }
+
+    public func saveSyncFolderURL(_ folderURL: URL) {
+        let secured = folderURL.startAccessingSecurityScopedResource()
+        defer {
+            if secured { folderURL.stopAccessingSecurityScopedResource() }
+        }
+        do {
+            let data = try folderURL.bookmarkData(
+                options: [],
+                includingResourceValuesForKeys: nil,
+                relativeTo: nil
+            )
+            UserDefaults.standard.set(data, forKey: "genesis.sync.folderBookmark")
+            syncFolderOrICloudNow()
+        } catch {
+            showToast("Could not save sync folder: \(error.localizedDescription)")
+        }
+    }
+
+    public func syncFolderOrICloudNow() {
+        guard let bookmarkData = UserDefaults.standard.data(forKey: "genesis.sync.folderBookmark") else {
+            showToast("Choose a Files / iCloud Drive folder first.")
+            return
+        }
+        var stale = false
+        guard let folderURL = try? URL(
+            resolvingBookmarkData: bookmarkData,
+            options: [],
+            relativeTo: nil,
+            bookmarkDataIsStale: &stale
+        ) else {
+            showToast("Sync folder access expired. Re-select folder.")
+            return
+        }
+        let secured = folderURL.startAccessingSecurityScopedResource()
+        defer {
+            if secured { folderURL.stopAccessingSecurityScopedResource() }
+        }
+        do {
+            let syncFile = folderURL.appendingPathComponent("genesis-sync.json")
+            let result = try cloudSyncService.syncWithFileURL(syncFile, db: db, deviceId: syncDeviceId)
+            loadAll()
+            lastCloudSyncLabel = "Folder · \(result.syncedAt.formatted(date: .abbreviated, time: .shortened)) (\(result.addedTitles) added, \(result.updatedTitles) updated)"
+            Haptics.success()
+            showToast("Folder sync complete (\(result.totalLibraryCount) titles)")
+        } catch {
+            showToast("Folder sync failed: \(error.localizedDescription)")
+        }
     }
 
     public func bindTracker(manga: MangaRecord, result: TrackerSearchResult) {
@@ -1134,6 +1480,7 @@ public final class AppStore {
                     try? db.upsertTrackerLink(link)
                 } catch {}
             } else if link.service == TrackerProvider.mal.rawValue, !malToken.isEmpty {
+                await refreshMALTokenIfNeeded()
                 do {
                     try await trackerService.syncMALProgress(
                         mediaId: link.remoteMediaId,

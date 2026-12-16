@@ -1096,4 +1096,256 @@ struct GenesisCoreTests {
         #expect(wrapScene == allScenes[0])
         #expect(wrapThirteen == secondScene)
     }
+
+    @Test("Custom cover art persists across upsertManga and computes effectiveCoverLocation")
+    func testCustomCoverPersistenceAndEffectiveLocation() throws {
+        let db = try DatabaseManager.inMemory()
+        var manga = MangaRecord(
+            id: "cover-test-1",
+            sourceId: "src-mangadex",
+            sourceName: "MangaDex",
+            url: "u",
+            title: "Cover Test",
+            coverUrl: "https://example.org/default.jpg"
+        )
+        let defaultLoc = manga.effectiveCoverLocation
+        #expect(defaultLoc == "https://example.org/default.jpg")
+
+        try db.upsertManga(manga)
+        try db.updateCustomCover(mangaId: manga.id, customCoverPath: "cover-custom.jpg")
+
+        let fetched = try db.fetchAllManga().first(where: { $0.id == manga.id })
+        let customPath = fetched?.customCoverPath
+        let effectiveAfterSet = fetched?.effectiveCoverLocation
+        #expect(customPath == "cover-custom.jpg")
+        #expect(effectiveAfterSet == "cover-custom.jpg")
+
+        // Remote refresh without customCoverPath should preserve existing user custom cover
+        manga.totalChapters = 99
+        manga.customCoverPath = nil
+        try db.upsertManga(manga)
+        let refreshed = try db.fetchAllManga().first(where: { $0.id == manga.id })
+        let preservedCustom = refreshed?.customCoverPath
+        let refreshedTotal = refreshed?.totalChapters
+        #expect(preservedCustom == "cover-custom.jpg")
+        #expect(refreshedTotal == 99)
+
+        try db.updateCustomCover(mangaId: manga.id, customCoverPath: nil)
+        let reset = try db.fetchAllManga().first(where: { $0.id == manga.id })
+        let effectiveAfterReset = reset?.effectiveCoverLocation
+        #expect(effectiveAfterReset == "https://example.org/default.jpg")
+    }
+
+    @Test("MangaDex chapter feed parser handles >500 multi-page pagination and deduplication")
+    func testMangaDexMultiPageChapterPagination() throws {
+        let page1JSON: [String: Any] = [
+            "total": 502,
+            "data": [
+                [
+                    "id": "ch-502",
+                    "attributes": ["chapter": "502", "title": "Finale", "pages": 20],
+                    "relationships": [["type": "scanlation_group", "attributes": ["name": "Group A"]]]
+                ],
+                [
+                    "id": "ch-501",
+                    "attributes": ["chapter": "501", "title": "", "pages": 18],
+                    "relationships": []
+                ]
+            ]
+        ]
+        let page2JSON: [String: Any] = [
+            "total": 502,
+            "data": [
+                [
+                    "id": "ch-501",
+                    "attributes": ["chapter": "501", "title": "Dup", "pages": 18],
+                    "relationships": []
+                ],
+                [
+                    "id": "ch-500",
+                    "attributes": ["chapter": "500", "title": "Five Hundred", "pages": 22],
+                    "relationships": []
+                ]
+            ]
+        ]
+        let data1 = try JSONSerialization.data(withJSONObject: page1JSON)
+        let data2 = try JSONSerialization.data(withJSONObject: page2JSON)
+
+        var seen: Set<String> = []
+        let parsed1 = MangaDexSourceProvider.parseChapterFeedPage(data: data1, seenIds: &seen, fallbackStart: 502)
+        let parsed2 = MangaDexSourceProvider.parseChapterFeedPage(data: data2, seenIds: &seen, fallbackStart: 500)
+
+        let p1Count = parsed1.chapters.count
+        let p1Total = parsed1.total
+        let p2Count = parsed2.chapters.count
+        let p2FirstId = parsed2.chapters.first?.id
+        #expect(p1Count == 2)
+        #expect(p1Total == 502)
+        #expect(p2Count == 1)
+        #expect(p2FirstId == "ch-500")
+    }
+
+    @Test("Komga & Suwayomi parsers and SourceHTTP auth headers produce valid summaries and headers")
+    func testKomgaAndSuwayomiParsersAndAuthHeaders() throws {
+        let komgaCfg = SourceConfigRecord(
+            id: "src-komga",
+            name: "Home Komga",
+            repoName: "komga.local",
+            language: "EN",
+            version: "1.0.0",
+            runtime: "KOMGA API",
+            baseUrl: "https://komga.local",
+            authSecret: "secret_api_key_123"
+        )
+        let komgaHeaders = SourceHTTP.authHeaders(for: komgaCfg)
+        let komgaApiKey = komgaHeaders["X-API-Key"]
+        #expect(komgaApiKey == "secret_api_key_123")
+
+        let basicCfg = SourceConfigRecord(
+            id: "src-suwayomi",
+            name: "Suwayomi",
+            repoName: "suwa.local",
+            language: "EN",
+            version: "1.0.0",
+            runtime: "SUWAYOMI",
+            baseUrl: "https://suwa.local",
+            authUsername: "reader",
+            authSecret: "pass"
+        )
+        let basicHeaders = SourceHTTP.authHeaders(for: basicCfg)
+        let authVal = basicHeaders["Authorization"] ?? ""
+        let isBasic = authVal.hasPrefix("Basic ")
+        #expect(isBasic == true)
+
+        let komgaSeriesJSON: [String: Any] = [
+            "content": [
+                [
+                    "id": "series-42",
+                    "name": "Witch Atelier",
+                    "booksCount": 12,
+                    "metadata": [
+                        "title": "Witch Hat Atelier",
+                        "summary": "Magic drawn in ink.",
+                        "status": "ONGOING",
+                        "genres": ["Fantasy"],
+                        "publisher": "Kodansha",
+                        "ageRating": 13
+                    ]
+                ]
+            ]
+        ]
+        let komgaData = try JSONSerialization.data(withJSONObject: komgaSeriesJSON)
+        let komgaSeries = KomgaSourceProvider.parseSeriesResponse(komgaData, sourceConfig: komgaCfg)
+        let kCount = komgaSeries.count
+        let kTitle = komgaSeries.first?.title
+        let kCover = komgaSeries.first?.coverUrl
+        #expect(kCount == 1)
+        #expect(kTitle == "Witch Hat Atelier")
+        #expect(kCover == "https://komga.local/api/v1/series/series-42/thumbnail")
+
+        let suwaChaptersJSON: [[String: Any]] = [
+            ["index": 7, "chapterNumber": 7.0, "name": "Ch. 7", "pageCount": 19]
+        ]
+        let suwaData = try JSONSerialization.data(withJSONObject: suwaChaptersJSON)
+        let suwaChs = SuwayomiSourceProvider.parseChaptersResponse(suwaData, mangaId: "55")
+        let sCount = suwaChs.count
+        let sUrl = suwaChs.first?.url
+        #expect(sCount == 1)
+        #expect(sUrl == "55::7::19")
+    }
+
+    @Test("CloudSyncService performs non-destructive two-way merge preserving highest progress")
+    func testCloudSyncSnapshotTwoWayMerge() throws {
+        let localDB = try DatabaseManager.inMemory()
+        try localDB.seedDemoDataIfEmpty()
+
+        let remoteManga = MangaRecord(
+            id: "ashen-crown",
+            sourceId: "src-mangadex",
+            sourceName: "MangaDex",
+            url: "/title/ashen-crown",
+            title: "Ashen Crown",
+            totalChapters: 60,
+            readChapters: 52,
+            currentChapterNumber: 53,
+            currentPage: 9,
+            totalMinutesRead: 2200,
+            customCoverPath: "https://cdn.example/ashen-alt.jpg"
+        )
+        let remoteExtra = MangaRecord(
+            id: "remote-only-title",
+            sourceId: "src-mangadex",
+            sourceName: "MangaDex",
+            url: "/title/remote-only",
+            title: "Remote Only Series",
+            inLibrary: true,
+            totalChapters: 12,
+            readChapters: 4,
+            currentChapterNumber: 5
+        )
+        let remoteSnapshot = CloudSyncSnapshot(
+            deviceId: "ipad-device",
+            manga: [remoteManga, remoteExtra],
+            categories: [CategoryRecord(id: "cat-cloud", name: "Cloud Picks", sortOrder: 9)],
+            categoryLinks: [CategoryMangaRecord(categoryId: "cat-cloud", mangaId: "remote-only-title")],
+            sessions: [ReadingSessionRecord(id: "sess-remote-1", mangaId: "ashen-crown", localDay: "2026-12-15", activeSeconds: 420, pagesRead: 15)]
+        )
+
+        let svc = CloudSyncService()
+        let result = try svc.mergeSnapshot(remoteSnapshot, into: localDB)
+        let added = result.addedTitles
+        let updated = result.updatedTitles
+        let sessCount = result.mergedSessions
+        #expect(added == 1)
+        #expect(updated == 1)
+        #expect(sessCount == 1)
+
+        let updatedAshen = try localDB.fetchAllManga().first(where: { $0.id == "ashen-crown" })
+        let mergedCh = updatedAshen?.currentChapterNumber
+        let mergedCover = updatedAshen?.customCoverPath
+        #expect(mergedCh == 53)
+        #expect(mergedCover == "https://cdn.example/ashen-alt.jpg")
+    }
+
+    @Test("TrackerService OAuth URL builders and callback parsers handle AniList fragments & MAL PKCE codes")
+    func testTrackerOAuthURLAndCallbackParsing() {
+        let aniURL = TrackerService.buildAniListAuthorizeURL(clientId: "12345")
+        let aniHost = aniURL?.host
+        #expect(aniHost == "anilist.co")
+
+        let aniCallback = URL(string: "genesis://oauth/anilist#access_token=abc_xyz_token&token_type=Bearer&expires_in=31536000")!
+        let parsedAniToken = TrackerService.parseAniListCallbackToken(from: aniCallback)
+        #expect(parsedAniToken == "abc_xyz_token")
+
+        let verifier = TrackerService.generatePKCEVerifier()
+        let verifierLen = verifier.count
+        #expect(verifierLen == 64)
+
+        let malURL = TrackerService.buildMALAuthorizeURL(clientId: "mal_cid_99", codeChallenge: verifier)
+        let malHost = malURL?.host
+        #expect(malHost == "myanimelist.net")
+
+        let malCallback = URL(string: "genesis://oauth/mal?code=mal_auth_code_777&state=ok")!
+        let parsedMalCode = TrackerService.parseMALCallbackCode(from: malCallback)
+        #expect(parsedMalCode == "mal_auth_code_777")
+    }
+
+    @Test("SourceConfigRecord stores and fetches self-hosted auth credentials cleanly")
+    func testSourceConfigAuthPersistence() throws {
+        let db = try DatabaseManager.inMemory()
+        let added = try db.addSource(
+            name: "Private Komga",
+            repoURL: "https://komga.home.arpa",
+            runtime: "KOMGA API",
+            authUsername: "rashae",
+            authSecret: "super-secret"
+        )
+        let fetched = try db.fetchSources().first(where: { $0.id == added.id })
+        let savedUser = fetched?.authUsername
+        let savedSecret = fetched?.authSecret
+        let savedRuntime = fetched?.runtime
+        #expect(savedUser == "rashae")
+        #expect(savedSecret == "super-secret")
+        #expect(savedRuntime == "KOMGA API")
+    }
 }

@@ -51,6 +51,18 @@ public struct TrackerAccountProfile: Codable, Hashable, Sendable {
     }
 }
 
+public struct MALOAuthTokenResponse: Codable, Sendable {
+    public let accessToken: String
+    public let refreshToken: String
+    public let expiresIn: Int
+
+    public init(accessToken: String, refreshToken: String = "", expiresIn: Int = 2_592_000) {
+        self.accessToken = accessToken
+        self.refreshToken = refreshToken
+        self.expiresIn = expiresIn
+    }
+}
+
 public struct TrackerService: Sendable {
     public init() {}
 
@@ -275,5 +287,186 @@ public struct TrackerService: Sendable {
         if let http = resp as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
             throw SourceRuntimeError.networkFailure("MyAnimeList HTTP \(http.statusCode)")
         }
+    }
+
+    // MARK: - AniList Cover Art & OAuth / PKCE Helpers
+
+    public func fetchAniListCoverArt(for title: String) async -> [CoverArtOption] {
+        let clean = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty else { return [] }
+        let gql = """
+        query ($search: String) {
+          Page(page: 1, perPage: 4) {
+            media(search: $search, type: MANGA) {
+              id
+              title { english romaji }
+              coverImage { extraLarge large }
+            }
+          }
+        }
+        """
+        let body: [String: Any] = ["query": gql, "variables": ["search": clean]]
+        guard let root = try? await postAniList(body: body, token: nil),
+              let data = root["data"] as? [String: Any],
+              let page = data["Page"] as? [String: Any],
+              let list = page["media"] as? [[String: Any]] else {
+            return []
+        }
+
+        return list.compactMap { entry in
+            guard let id = entry["id"] as? Int,
+                  let coverMap = entry["coverImage"] as? [String: Any],
+                  let urlStr = (coverMap["extraLarge"] as? String) ?? (coverMap["large"] as? String),
+                  !urlStr.isEmpty else {
+                return nil
+            }
+            let tMap = entry["title"] as? [String: Any]
+            let label = (tMap?["english"] as? String) ?? (tMap?["romaji"] as? String) ?? "AniList Cover"
+            return CoverArtOption(
+                id: "anilist-cover-\(id)",
+                imageUrl: urlStr,
+                label: "AniList · \(label)",
+                referer: "https://anilist.co/"
+            )
+        }
+    }
+
+    public static func buildAniListAuthorizeURL(
+        clientId: String,
+        redirectURI: String = "genesis://oauth/anilist"
+    ) -> URL? {
+        let clean = clientId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty else { return nil }
+        var comps = URLComponents(string: "https://anilist.co/api/v2/oauth/authorize")
+        comps?.queryItems = [
+            URLQueryItem(name: "client_id", value: clean),
+            URLQueryItem(name: "response_type", value: "token")
+        ]
+        _ = redirectURI
+        return comps?.url
+    }
+
+    public static func parseAniListCallbackToken(from url: URL) -> String? {
+        if let fragment = url.fragment, !fragment.isEmpty {
+            var fragComps = URLComponents()
+            fragComps.query = fragment
+            if let token = fragComps.queryItems?.first(where: { $0.name == "access_token" })?.value,
+               !token.isEmpty {
+                return token
+            }
+        }
+        if let comps = URLComponents(url: url, resolvingAgainstBaseURL: false),
+           let token = comps.queryItems?.first(where: { $0.name == "access_token" })?.value,
+           !token.isEmpty {
+            return token
+        }
+        return nil
+    }
+
+    public static func generatePKCEVerifier() -> String {
+        let chars = Array("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~")
+        var out = ""
+        out.reserveCapacity(64)
+        for _ in 0..<64 {
+            out.append(chars[Int.random(in: 0..<chars.count)])
+        }
+        return out
+    }
+
+    public static func buildMALAuthorizeURL(
+        clientId: String,
+        codeChallenge: String,
+        redirectURI: String = "genesis://oauth/mal"
+    ) -> URL? {
+        let clean = clientId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty else { return nil }
+        var comps = URLComponents(string: "https://myanimelist.net/v1/oauth2/authorize")
+        comps?.queryItems = [
+            URLQueryItem(name: "response_type", value: "code"),
+            URLQueryItem(name: "client_id", value: clean),
+            URLQueryItem(name: "code_challenge", value: codeChallenge),
+            URLQueryItem(name: "code_challenge_method", value: "plain"),
+            URLQueryItem(name: "redirect_uri", value: redirectURI)
+        ]
+        return comps?.url
+    }
+
+    public static func parseMALCallbackCode(from url: URL) -> String? {
+        guard let comps = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              let code = comps.queryItems?.first(where: { $0.name == "code" })?.value,
+              !code.isEmpty else {
+            return nil
+        }
+        return code
+    }
+
+    public func exchangeMALCode(
+        clientId: String,
+        code: String,
+        codeVerifier: String,
+        redirectURI: String = "genesis://oauth/mal"
+    ) async throws -> MALOAuthTokenResponse {
+        guard let url = URL(string: "https://myanimelist.net/v1/oauth2/token") else {
+            throw SourceRuntimeError.invalidURL("https://myanimelist.net/v1/oauth2/token")
+        }
+        var comps = URLComponents()
+        comps.queryItems = [
+            URLQueryItem(name: "client_id", value: clientId.trimmingCharacters(in: .whitespacesAndNewlines)),
+            URLQueryItem(name: "grant_type", value: "authorization_code"),
+            URLQueryItem(name: "code", value: code),
+            URLQueryItem(name: "code_verifier", value: codeVerifier),
+            URLQueryItem(name: "redirect_uri", value: redirectURI)
+        ]
+        var req = URLRequest(url: url, timeoutInterval: 20)
+        req.httpMethod = "POST"
+        req.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
+        req.httpBody = comps.percentEncodedQuery?.data(using: .utf8)
+
+        let (data, resp) = try await URLSession.shared.data(for: req)
+        if let http = resp as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+            throw SourceRuntimeError.networkFailure("MyAnimeList OAuth HTTP \(http.statusCode)")
+        }
+        guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let access = json["access_token"] as? String else {
+            throw SourceRuntimeError.invalidResponse("Missing access_token from MyAnimeList")
+        }
+        return MALOAuthTokenResponse(
+            accessToken: access,
+            refreshToken: (json["refresh_token"] as? String) ?? "",
+            expiresIn: (json["expires_in"] as? Int) ?? 2_592_000
+        )
+    }
+
+    public func refreshMALToken(
+        clientId: String,
+        refreshToken: String
+    ) async throws -> MALOAuthTokenResponse {
+        guard let url = URL(string: "https://myanimelist.net/v1/oauth2/token") else {
+            throw SourceRuntimeError.invalidURL("https://myanimelist.net/v1/oauth2/token")
+        }
+        var comps = URLComponents()
+        comps.queryItems = [
+            URLQueryItem(name: "client_id", value: clientId.trimmingCharacters(in: .whitespacesAndNewlines)),
+            URLQueryItem(name: "grant_type", value: "refresh_token"),
+            URLQueryItem(name: "refresh_token", value: refreshToken)
+        ]
+        var req = URLRequest(url: url, timeoutInterval: 20)
+        req.httpMethod = "POST"
+        req.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
+        req.httpBody = comps.percentEncodedQuery?.data(using: .utf8)
+
+        let (data, resp) = try await URLSession.shared.data(for: req)
+        if let http = resp as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+            throw SourceRuntimeError.networkFailure("MyAnimeList refresh HTTP \(http.statusCode)")
+        }
+        guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let access = json["access_token"] as? String else {
+            throw SourceRuntimeError.invalidResponse("Missing refreshed access_token from MyAnimeList")
+        }
+        return MALOAuthTokenResponse(
+            accessToken: access,
+            refreshToken: (json["refresh_token"] as? String) ?? refreshToken,
+            expiresIn: (json["expires_in"] as? Int) ?? 2_592_000
+        )
     }
 }

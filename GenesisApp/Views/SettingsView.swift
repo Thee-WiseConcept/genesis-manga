@@ -7,11 +7,14 @@ public struct SettingsView: View {
 
     @State private var activeSheet: SettingsSheet?
     @State private var showFileImporter = false
+    @State private var showSyncFolderImporter = false
     @State private var showClearConfirm = false
     @State private var mergeStrategy: MergeStrategy = .smartMerge
     @State private var resolutions: [String: ConflictChoice] = [:]
     @State private var serverNameInput = ""
     @State private var serverURLInput = ""
+    @State private var serverUsernameInput = ""
+    @State private var serverSecretInput = ""
     @State private var serverRuntime = "OPDS"
     @State private var aniListTokenInput = ""
     @State private var malTokenInput = ""
@@ -64,10 +67,12 @@ public struct SettingsView: View {
                     settingsRow(icon: "icloud", title: "Sync", value: "Files & WebDAV", palette: p) {
                         activeSheet = .sync
                     }
+                    .accessibilityIdentifier("settings-sync-row")
                     Divider().overlay(p.cardRim)
                     settingsRow(icon: "server.rack", title: "Komga & Suwayomi", value: "Ready", palette: p) {
                         activeSheet = .servers
                     }
+                    .accessibilityIdentifier("settings-servers-row")
                     Divider().overlay(p.cardRim)
                     let trackerSummary = [
                         store.aniListUsername.isEmpty ? nil : "AniList",
@@ -216,8 +221,20 @@ public struct SettingsView: View {
                         }
                         .accessibilityIdentifier("settings-default-category-picker")
                     }
-                    Section("Library Updates") {
+                    Section("Library Updates & Background Refresh") {
                         Toggle("Auto-Check Updates on Launch", isOn: $bindableStore.autoCheckLibraryUpdates)
+                        Toggle("Background Library Refresh", isOn: $bindableStore.backgroundRefreshEnabled)
+                            .accessibilityIdentifier("settings-bg-refresh-toggle")
+                        Toggle(
+                            "New Chapter Notifications",
+                            isOn: Binding(
+                                get: { store.newChapterNotificationsEnabled },
+                                set: { enabled in
+                                    Task { await store.setNotificationsEnabled(enabled) }
+                                }
+                            )
+                        )
+                        .accessibilityIdentifier("settings-notifications-toggle")
                         Button {
                             Task { await store.checkLibraryUpdates() }
                         } label: {
@@ -359,6 +376,12 @@ public struct SettingsView: View {
                         let totalBytes = store.totalOfflineStorageBytes()
                         LabeledContent("Offline Downloads", value: OfflineDownloadManager.formatBytes(totalBytes))
                             .accessibilityIdentifier("settings-offline-storage-row")
+                        let coverBytes = store.totalCoverCacheBytes()
+                        LabeledContent("Cover Image Cache", value: OfflineDownloadManager.formatBytes(coverBytes))
+                            .accessibilityIdentifier("settings-cover-cache-row")
+                        Button("Clear Cover Cache") {
+                            store.clearCoverCache()
+                        }
                         Toggle("Auto-Delete Read Chapters", isOn: $bindableStore.autoDeleteReadDownloads)
                             .accessibilityIdentifier("settings-autodelete-toggle")
                     }
@@ -410,6 +433,59 @@ public struct SettingsView: View {
                     }
 
                 case .sync:
+                    Section("Two-Way WebDAV Cloud Sync") {
+                        TextField("https://cloud.example.com/remote.php/dav/files/user/genesis", text: $bindableStore.webDAVURL)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .keyboardType(.URL)
+                            .accessibilityIdentifier("sync-webdav-url-input")
+                        TextField("Username (optional)", text: $bindableStore.webDAVUsername)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                        SecureField("Password / App Password", text: $bindableStore.webDAVPassword)
+                        Toggle("Auto-Sync on App Launch", isOn: $bindableStore.cloudAutoSyncOnLaunch)
+                        Button {
+                            Task { await store.syncWebDAVNow() }
+                        } label: {
+                            HStack {
+                                Label("Sync WebDAV Now", systemImage: "icloud.and.arrow.up.and.arrow.down")
+                                Spacer()
+                                if store.isSyncingCloud {
+                                    ProgressView()
+                                }
+                            }
+                        }
+                        .disabled(store.isSyncingCloud)
+                        .accessibilityIdentifier("sync-webdav-now-btn")
+                        if !store.lastCloudSyncLabel.isEmpty {
+                            Text("Last sync: \(store.lastCloudSyncLabel)")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+
+                    Section("iCloud Drive / Files Folder Sync") {
+                        Button {
+                            showSyncFolderImporter = true
+                        } label: {
+                            Label("Choose Sync Folder (iCloud / Files)", systemImage: "folder.badge.gearshape")
+                        }
+                        .fileImporter(
+                            isPresented: $showSyncFolderImporter,
+                            allowedContentTypes: [.folder],
+                            allowsMultipleSelection: false
+                        ) { result in
+                            if case .success(let urls) = result, let folder = urls.first {
+                                store.saveSyncFolderURL(folder)
+                            }
+                        }
+                        Button {
+                            store.syncFolderOrICloudNow()
+                        } label: {
+                            Label("Sync Folder / iCloud Now", systemImage: "arrow.triangle.2.circlepath.circle")
+                        }
+                    }
+
                     Section("Export & Files Backup") {
                         ShareLink(
                             item: store.exportLibraryJSON(),
@@ -424,18 +500,18 @@ public struct SettingsView: View {
                             Label("Open Backup & Import (.tmb / .eclipsebk)", systemImage: "square.and.arrow.down")
                         }
                     }
-                    Section("iCloud & WebDAV") {
-                        Text("Sideloaded builds support exporting JSON snapshots and importing .tmb / .eclipsebk archives via Files & iCloud Drive.")
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
-                    }
 
                 case .servers:
                     Section("Connect Self-Hosted Server") {
                         TextField("Server Name (e.g. Home Komga)", text: $serverNameInput)
-                        TextField("https://komga.local/opds/v1.2/catalog", text: $serverURLInput)
+                        TextField("https://komga.local (or OPDS catalog URL)", text: $serverURLInput)
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
+                            .keyboardType(.URL)
+                        TextField("Username (optional for Basic Auth)", text: $serverUsernameInput)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                        SecureField("Password or Komga X-API-Key", text: $serverSecretInput)
                         Picker("Protocol", selection: $serverRuntime) {
                             Text("OPDS").tag("OPDS")
                             Text("Komga API").tag("KOMGA API")
@@ -453,13 +529,17 @@ public struct SettingsView: View {
                                 let added = try store.db.addSource(
                                     name: cleanName.isEmpty ? "Home Server" : cleanName,
                                     repoURL: url,
-                                    runtime: serverRuntime
+                                    runtime: serverRuntime,
+                                    authUsername: serverUsernameInput,
+                                    authSecret: serverSecretInput
                                 )
                                 store.loadAll()
                                 Haptics.success()
                                 store.showToast("Connected \"\(added.name)\"")
                                 serverNameInput = ""
                                 serverURLInput = ""
+                                serverUsernameInput = ""
+                                serverSecretInput = ""
                                 activeSheet = nil
                                 store.browseSubTab = "sources"
                                 store.activeTab = .browse
@@ -481,7 +561,17 @@ public struct SettingsView: View {
                                 store.disconnectAniList()
                             }
                         } else {
-                            SecureField("Paste AniList Personal Token", text: $aniListTokenInput)
+                            TextField("AniList App Client ID (Redirect: genesis://oauth/anilist)", text: $bindableStore.aniListClientId)
+                                .textInputAutocapitalization(.never)
+                                .autocorrectionDisabled()
+                            Button {
+                                Task { await store.signInAniListOAuth() }
+                            } label: {
+                                Label("Sign in with AniList (OAuth)", systemImage: "person.badge.key.fill")
+                            }
+                            .accessibilityIdentifier("tracker-oauth-anilist-btn")
+
+                            SecureField("Or Paste AniList Personal Token", text: $aniListTokenInput)
                                 .textInputAutocapitalization(.never)
                                 .autocorrectionDisabled()
                             Button("Connect AniList") {
@@ -495,7 +585,7 @@ public struct SettingsView: View {
                                 activeSheet = nil
                                 store.openSourceWebView(urlString: "https://anilist.co/settings/developer", sourceName: "AniList")
                             } label: {
-                                Label("Get AniList Token in WebView", systemImage: "safari")
+                                Label("Open AniList Developer Console", systemImage: "safari")
                             }
                         }
                     }
@@ -503,11 +593,26 @@ public struct SettingsView: View {
                     Section("MyAnimeList") {
                         if !store.malUsername.isEmpty {
                             LabeledContent("Connected As", value: store.malUsername)
+                            if !store.malRefreshToken.isEmpty {
+                                Button("Refresh MAL Session Token") {
+                                    Task { await store.refreshMALTokenIfNeeded(force: true) }
+                                }
+                            }
                             Button("Disconnect MyAnimeList", role: .destructive) {
                                 store.disconnectMAL()
                             }
                         } else {
-                            SecureField("Paste MAL OAuth Bearer Token", text: $malTokenInput)
+                            TextField("MAL App Client ID (Redirect: genesis://oauth/mal)", text: $bindableStore.malClientId)
+                                .textInputAutocapitalization(.never)
+                                .autocorrectionDisabled()
+                            Button {
+                                Task { await store.signInMALOAuth() }
+                            } label: {
+                                Label("Sign in with MyAnimeList (OAuth)", systemImage: "person.badge.key.fill")
+                            }
+                            .accessibilityIdentifier("tracker-oauth-mal-btn")
+
+                            SecureField("Or Paste MAL OAuth Bearer Token", text: $malTokenInput)
                                 .textInputAutocapitalization(.never)
                                 .autocorrectionDisabled()
                             Button("Connect MyAnimeList") {
@@ -520,7 +625,7 @@ public struct SettingsView: View {
                                 activeSheet = nil
                                 store.openSourceWebView(urlString: "https://myanimelist.net/apiconfig", sourceName: "MyAnimeList")
                             } label: {
-                                Label("Open MyAnimeList in WebView", systemImage: "safari")
+                                Label("Open MyAnimeList API Config", systemImage: "safari")
                             }
                         }
                     }

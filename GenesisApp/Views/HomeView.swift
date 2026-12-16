@@ -86,8 +86,11 @@ public struct HomeView: View {
         .ignoresSafeArea(edges: .top)
         .task {
             await store.loadHomeTrendingIfNeeded()
+            if store.cloudAutoSyncOnLaunch && !store.webDAVURL.isEmpty {
+                await store.syncWebDAVNow(silent: true)
+            }
             if store.autoCheckLibraryUpdates {
-                await store.checkLibraryUpdates()
+                await store.checkLibraryUpdates(silent: true)
             }
         }
         .sheet(isPresented: $showUpdatesSheet) {

@@ -1,10 +1,13 @@
 import GenesisCore
 import SwiftUI
+import UIKit
 
 public struct CoverView: View {
     public let manga: MangaRecord
     public let blurred: Bool
     public var cornerRadius: CGFloat = GenesisRadius.cover
+
+    @State private var uiImage: UIImage?
 
     public init(manga: MangaRecord, blurred: Bool, cornerRadius: CGFloat = GenesisRadius.cover) {
         self.manga = manga
@@ -16,14 +19,10 @@ public struct CoverView: View {
         ZStack {
             fallbackArt
 
-            if !manga.coverUrl.isEmpty, let url = URL(string: manga.coverUrl) {
-                AsyncImage(url: url) { phase in
-                    if case .success(let image) = phase {
-                        image
-                            .resizable()
-                            .scaledToFill()
-                    }
-                }
+            if let uiImage {
+                Image(uiImage: uiImage)
+                    .resizable()
+                    .scaledToFill()
             }
         }
         .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
@@ -49,6 +48,9 @@ public struct CoverView: View {
             RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
                 .strokeBorder(Color.white.opacity(0.08), lineWidth: 1)
         )
+        .task(id: "\(manga.id)|\(manga.effectiveCoverLocation)") {
+            uiImage = await CoverImageCache.shared.loadImage(for: manga)
+        }
     }
 
     private var fallbackArt: some View {
