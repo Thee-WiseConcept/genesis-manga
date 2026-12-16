@@ -61,8 +61,9 @@ public struct MangaDetailView: View {
             ? (store.autoBestScanlation ? "Auto · Best Available" : "Manual")
             : (selectedTeam == "all" ? "All Teams" : selectedTeam)
 
-        ScrollView(.vertical, showsIndicators: false) {
-            VStack(alignment: .leading, spacing: 14) {
+        ZStack(alignment: .bottom) {
+            ScrollView(.vertical, showsIndicators: false) {
+                VStack(alignment: .leading, spacing: 14) {
                 // Top Back & Actions Bar
                 HStack(spacing: 8) {
                     Button {
@@ -496,137 +497,33 @@ public struct MangaDetailView: View {
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 24)
                 } else {
-                    if isSelectingChapters {
-                        VStack(spacing: 10) {
-                            HStack(spacing: 10) {
-                                Text("\(selectedChapterIds.count) selected")
-                                    .font(.caption.weight(.bold).monospacedDigit())
-                                    .foregroundStyle(p.text)
-                                Spacer()
-                                Button("Select All") {
-                                    selectedChapterIds = Set(displayedChapters.map(\.id))
-                                    Haptics.selection()
-                                }
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(p.actionText)
-
-                                Button("None") {
-                                    selectedChapterIds.removeAll()
-                                    Haptics.selection()
-                                }
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(p.textMuted)
-
-                                Button("Cancel") {
-                                    isSelectingChapters = false
-                                    selectedChapterIds.removeAll()
-                                }
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(p.textMuted)
-                            }
-
-                            HStack(spacing: 8) {
-                                if store.isLiveManga(manga) {
-                                    Button {
-                                        let picked = displayedChapters.filter { selectedChapterIds.contains($0.id) }
-                                        isSelectingChapters = false
-                                        selectedChapterIds.removeAll()
-                                        Task { await store.downloadChapters(picked, for: manga) }
-                                    } label: {
-                                        Label("Download", systemImage: "arrow.down.circle")
-                                            .font(.caption.weight(.bold))
-                                            .foregroundStyle(p.onAction)
-                                            .frame(maxWidth: .infinity)
-                                            .padding(.vertical, 8)
-                                            .background(p.action, in: Capsule())
-                                    }
-                                    .disabled(selectedChapterIds.isEmpty)
-                                }
-
-                                Button {
-                                    let ids = Array(selectedChapterIds)
-                                    isSelectingChapters = false
-                                    selectedChapterIds.removeAll()
-                                    store.setChaptersRead(mangaId: manga.id, chapterIds: ids, isRead: true)
-                                } label: {
-                                    Text("Mark Read")
-                                        .font(.caption.weight(.bold))
-                                        .foregroundStyle(p.text)
-                                        .frame(maxWidth: .infinity)
-                                        .padding(.vertical, 8)
-                                        .background(p.surface2, in: Capsule())
-                                }
-                                .disabled(selectedChapterIds.isEmpty)
-
-                                Button {
-                                    let ids = Array(selectedChapterIds)
-                                    isSelectingChapters = false
-                                    selectedChapterIds.removeAll()
-                                    store.setChaptersRead(mangaId: manga.id, chapterIds: ids, isRead: false)
-                                } label: {
-                                    Text("Mark Unread")
-                                        .font(.caption.weight(.bold))
-                                        .foregroundStyle(p.text)
-                                        .frame(maxWidth: .infinity)
-                                        .padding(.vertical, 8)
-                                        .background(p.surface2, in: Capsule())
-                                }
-                                .disabled(selectedChapterIds.isEmpty)
-                            }
-                        }
-                        .padding(12)
-                        .background(p.surface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-                        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(p.action.opacity(0.45), lineWidth: 1))
-                        .accessibilityIdentifier("detail-chapter-selection-bar")
-                    }
-
-                    VStack(spacing: 0) {
+                    VStack(spacing: 4) {
                         ForEach(displayedChapters) { ch in
                             let isSelected = selectedChapterIds.contains(ch.id)
                             HStack(spacing: 10) {
-                                Button {
-                                    if isSelectingChapters {
-                                        if isSelected {
-                                            selectedChapterIds.remove(ch.id)
-                                        } else {
-                                            selectedChapterIds.insert(ch.id)
-                                        }
-                                        Haptics.selection()
-                                    } else {
-                                        store.openReader(for: manga, chapterNumber: ch.chapterNumber)
-                                    }
-                                } label: {
-                                    HStack(spacing: 10) {
-                                        if isSelectingChapters {
-                                            Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
-                                                .font(.title3)
-                                                .foregroundStyle(isSelected ? p.actionText : p.textMuted)
-                                        }
-                                        VStack(alignment: .leading, spacing: 3) {
-                                            HStack(spacing: 6) {
-                                                Text(ch.name)
-                                                    .font(.subheadline.weight(.semibold))
-                                                    .foregroundStyle(ch.isRead ? p.textMuted : p.text)
-                                                if ch.isBookmarked {
-                                                    Image(systemName: "bookmark.fill")
-                                                        .font(.caption2)
-                                                        .foregroundStyle(p.actionText)
-                                                }
-                                            }
-                                            Text("\(ch.uploadedAt.formatted(date: .abbreviated, time: .omitted)) · \(ch.scanlator)")
-                                                .font(.caption)
-                                                .foregroundStyle(p.textMuted)
-                                        }
-                                        Spacer()
-                                        if !isSelectingChapters {
-                                            Image(systemName: "play.circle")
-                                                .font(.title3)
+                                if isSelectingChapters {
+                                    Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                                        .font(.title3)
+                                        .foregroundStyle(isSelected ? p.actionText : p.textMuted)
+                                }
+
+                                VStack(alignment: .leading, spacing: 3) {
+                                    HStack(spacing: 6) {
+                                        Text(ch.name)
+                                            .font(.subheadline.weight(.semibold))
+                                            .foregroundStyle(ch.isRead ? p.textMuted : p.text)
+                                        if ch.isBookmarked {
+                                            Image(systemName: "bookmark.fill")
+                                                .font(.caption2)
                                                 .foregroundStyle(p.actionText)
                                         }
                                     }
-                                    .contentShape(Rectangle())
+                                    Text("\(ch.uploadedAt.formatted(date: .abbreviated, time: .omitted)) · \(ch.scanlator)")
+                                        .font(.caption)
+                                        .foregroundStyle(p.textMuted)
                                 }
-                                .buttonStyle(.plain)
+
+                                Spacer()
 
                                 if let progress = store.downloadingChapterProgress[ch.id] {
                                     ProgressView(value: progress)
@@ -638,55 +535,57 @@ public struct MangaDetailView: View {
                                         .foregroundStyle(.green)
                                         .frame(width: 28, height: 28)
                                 }
+
+                                if !isSelectingChapters {
+                                    Image(systemName: "play.circle")
+                                        .font(.title3)
+                                        .foregroundStyle(p.actionText)
+                                }
                             }
+                            .padding(.horizontal, isSelected ? 10 : 4)
                             .padding(.vertical, 12)
+                            .background(
+                                isSelected ? p.actionSoft.opacity(0.35) : Color.clear,
+                                in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            )
                             .contentShape(Rectangle())
-                            .contextMenu {
-                                Button {
-                                    isSelectingChapters = true
-                                    selectedChapterIds = [ch.id]
-                                } label: {
-                                    Label("Select Multiple Chapters", systemImage: "checklist")
-                                }
-
-                                if store.isLiveManga(manga) && !ch.isDownloaded {
-                                    Button {
-                                        Task { await store.downloadChapter(ch, for: manga) }
-                                    } label: {
-                                        Label("Download Chapter", systemImage: "arrow.down.circle")
+                            .onTapGesture {
+                                if isSelectingChapters {
+                                    if isSelected {
+                                        selectedChapterIds.remove(ch.id)
+                                    } else {
+                                        selectedChapterIds.insert(ch.id)
                                     }
-                                } else if ch.isDownloaded {
-                                    Button(role: .destructive) {
-                                        store.removeDownloadedChapter(ch)
-                                    } label: {
-                                        Label("Delete Download", systemImage: "trash")
-                                    }
-                                }
-
-                                if ch.isRead {
-                                    Button {
-                                        store.setChaptersRead(mangaId: manga.id, chapterIds: [ch.id], isRead: false)
-                                    } label: {
-                                        Label("Mark as Unread", systemImage: "eye.slash")
-                                    }
+                                    Haptics.selection()
                                 } else {
-                                    Button {
-                                        store.setChaptersRead(mangaId: manga.id, chapterIds: [ch.id], isRead: true)
-                                    } label: {
-                                        Label("Mark as Read", systemImage: "checkmark.circle")
-                                    }
+                                    store.openReader(for: manga, chapterNumber: ch.chapterNumber)
                                 }
-
-                                Button("Cancel", role: .cancel) {}
                             }
+                            .onLongPressGesture(minimumDuration: 0.35) {
+                                Haptics.chapterTurn()
+                                withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
+                                    isSelectingChapters = true
+                                    selectedChapterIds.insert(ch.id)
+                                }
+                            }
+                            .accessibilityIdentifier("detail-chapter-row-\(Int(ch.chapterNumber))")
                             Divider().overlay(p.cardRim)
                         }
                     }
                 }
             }
             .padding(.horizontal, 16)
-            .padding(.bottom, 108)
+            .padding(.bottom, isSelectingChapters ? 220 : 108)
+            }
+
+            if isSelectingChapters {
+                floatingSelectionBar(palette: p)
+                    .padding(.horizontal, 14)
+                    .padding(.bottom, 86)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
         }
+        .animation(.spring(response: 0.28, dampingFraction: 0.86), value: isSelectingChapters)
         .background(p.canvas)
         .task(id: manga.id) {
             if store.isLiveManga(manga) && store.chapters(for: manga.id).isEmpty {
@@ -751,5 +650,115 @@ public struct MangaDetailView: View {
             }
             .presentationDetents([.medium, .large])
         }
+    }
+
+    private func floatingSelectionBar(palette p: GenesisPalette) -> some View {
+        let downloadedSelected = displayedChapters.filter { selectedChapterIds.contains($0.id) && $0.isDownloaded }
+
+        return VStack(spacing: 10) {
+            HStack(spacing: 12) {
+                Text("\(selectedChapterIds.count) selected")
+                    .font(.caption.weight(.bold).monospacedDigit())
+                    .foregroundStyle(p.text)
+                Spacer()
+                Button("Select All") {
+                    selectedChapterIds = Set(displayedChapters.map(\.id))
+                    Haptics.selection()
+                }
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(p.actionText)
+
+                Button("None") {
+                    selectedChapterIds.removeAll()
+                    Haptics.selection()
+                }
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(p.textMuted)
+
+                Button("Cancel") {
+                    withAnimation(.spring(response: 0.25, dampingFraction: 0.86)) {
+                        isSelectingChapters = false
+                        selectedChapterIds.removeAll()
+                    }
+                }
+                .font(.caption.weight(.bold))
+                .foregroundStyle(p.textMuted)
+                .accessibilityIdentifier("detail-chapter-select-cancel-btn")
+            }
+
+            HStack(spacing: 8) {
+                if store.isLiveManga(manga) {
+                    Button {
+                        let picked = displayedChapters.filter { selectedChapterIds.contains($0.id) }
+                        isSelectingChapters = false
+                        selectedChapterIds.removeAll()
+                        Task { await store.downloadChapters(picked, for: manga) }
+                    } label: {
+                        Label("Download", systemImage: "arrow.down.circle")
+                            .font(.caption.weight(.bold))
+                            .foregroundStyle(p.onAction)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 9)
+                            .background(p.action, in: Capsule())
+                    }
+                    .disabled(selectedChapterIds.isEmpty)
+                }
+
+                Button {
+                    let ids = Array(selectedChapterIds)
+                    isSelectingChapters = false
+                    selectedChapterIds.removeAll()
+                    store.setChaptersRead(mangaId: manga.id, chapterIds: ids, isRead: true)
+                } label: {
+                    Text("Mark Read")
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(p.text)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 9)
+                        .background(p.surface2, in: Capsule())
+                }
+                .disabled(selectedChapterIds.isEmpty)
+
+                Button {
+                    let ids = Array(selectedChapterIds)
+                    isSelectingChapters = false
+                    selectedChapterIds.removeAll()
+                    store.setChaptersRead(mangaId: manga.id, chapterIds: ids, isRead: false)
+                } label: {
+                    Text("Mark Unread")
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(p.text)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 9)
+                        .background(p.surface2, in: Capsule())
+                }
+                .disabled(selectedChapterIds.isEmpty)
+
+                if !downloadedSelected.isEmpty {
+                    Button(role: .destructive) {
+                        for ch in downloadedSelected {
+                            store.removeDownloadedChapter(ch)
+                        }
+                        isSelectingChapters = false
+                        selectedChapterIds.removeAll()
+                    } label: {
+                        Image(systemName: "trash")
+                            .font(.caption.weight(.bold))
+                            .foregroundStyle(.red)
+                            .frame(width: 36, height: 34)
+                            .background(p.surface2, in: Circle())
+                    }
+                    .accessibilityLabel("Delete selected downloads")
+                }
+            }
+        }
+        .padding(14)
+        .background(p.surface.opacity(0.95), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 20, style: .continuous)
+                .strokeBorder(p.action.opacity(0.45), lineWidth: 1)
+        )
+        .shadow(color: .black.opacity(0.42), radius: 16, y: 6)
+        .accessibilityIdentifier("detail-chapter-selection-bar")
     }
 }

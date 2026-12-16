@@ -134,6 +134,15 @@ final class GenesisUITests: XCTestCase {
         XCTAssertTrue(app.descendants(matching: .any)["detail-download-menu-btn"].firstMatch.waitForExistence(timeout: 4), "Manga detail header should show offline download menu")
         XCTAssertTrue(app.descendants(matching: .any)["detail-progress-bar"].firstMatch.waitForExistence(timeout: 4), "Completed chapter progress bar should render on MangaDetailView")
 
+        let chRow = app.descendants(matching: .any)["detail-chapter-row-54"].firstMatch
+        if !chRow.exists || !chRow.isHittable {
+            app.swipeUp()
+        }
+        XCTAssertTrue(chRow.waitForExistence(timeout: 4), "Chapter 54 row should appear")
+        chRow.press(forDuration: 0.6)
+        XCTAssertTrue(app.descendants(matching: .any)["detail-chapter-selection-bar"].firstMatch.waitForExistence(timeout: 4), "Holding a chapter should immediately enter multi-select with sticky bottom bar")
+        app.buttons["detail-chapter-select-cancel-btn"].firstMatch.tap()
+
         let moreMenu = app.descendants(matching: .any)["detail-more-menu"].firstMatch
         XCTAssertTrue(moreMenu.waitForExistence(timeout: 4))
         moreMenu.tap()
