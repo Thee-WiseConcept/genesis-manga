@@ -639,8 +639,10 @@ public struct SettingsView: View {
                     }
                 }
             }
+            .genesisThemedList(palette: p)
             .navigationTitle(sheet.rawValue.capitalized)
             .navigationBarTitleDisplayMode(.inline)
+            .toolbarBackground(p.canvas, for: .navigationBar)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Done") { activeSheet = nil }

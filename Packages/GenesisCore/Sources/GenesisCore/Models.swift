@@ -574,6 +574,387 @@ public enum SourceFeedSort: String, CaseIterable, Codable, Sendable {
     case latest
 }
 
+public enum TagMatchMode: String, CaseIterable, Codable, Sendable, Identifiable {
+    case and
+    case or
+
+    public var id: String { rawValue }
+    public var displayName: String { rawValue.uppercased() }
+}
+
+public enum TagFilterState: Int, Codable, Sendable {
+    case none = 0
+    case include = 1
+    case exclude = 2
+}
+
+public enum SearchSortOption: String, CaseIterable, Codable, Sendable, Identifiable {
+    case popular
+    case latest
+    case relevance
+    case rating
+    case recentlyAdded
+    case yearDesc
+    case yearAsc
+    case titleAsc
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .popular: "Most Popular"
+        case .latest: "Latest Updates"
+        case .relevance: "Relevance"
+        case .rating: "Highest Rated"
+        case .recentlyAdded: "Recently Added"
+        case .yearDesc: "Year (Newest)"
+        case .yearAsc: "Year (Oldest)"
+        case .titleAsc: "Title (A–Z)"
+        }
+    }
+
+    public var feedSort: SourceFeedSort {
+        switch self {
+        case .latest, .recentlyAdded: .latest
+        default: .popular
+        }
+    }
+}
+
+public enum MangaTypeOption: String, CaseIterable, Codable, Sendable, Identifiable {
+    case manga
+    case manhwa
+    case manhua
+    case webtoon
+    case oneShot
+    case doujinshi
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .manga: "Manga"
+        case .manhwa: "Manhwa"
+        case .manhua: "Manhua"
+        case .webtoon: "Webtoon"
+        case .oneShot: "One-Shot"
+        case .doujinshi: "Doujinshi"
+        }
+    }
+}
+
+public enum ContentRatingOption: String, CaseIterable, Codable, Sendable, Identifiable {
+    case safe
+    case suggestive
+    case erotica
+    case pornographic
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .safe: "Safe"
+        case .suggestive: "Suggestive"
+        case .erotica: "Erotica"
+        case .pornographic: "18+ Explicit"
+        }
+    }
+
+    public var isNSFW: Bool {
+        self == .erotica || self == .pornographic
+    }
+}
+
+public struct SearchFilterState: Codable, Hashable, Sendable {
+    public var sortBy: SearchSortOption
+    public var statuses: Set<String>
+    public var types: Set<MangaTypeOption>
+    public var contentRatings: Set<ContentRatingOption>
+    public var includedTags: Set<String>
+    public var excludedTags: Set<String>
+    public var includedTagsMode: TagMatchMode
+    public var excludedTagsMode: TagMatchMode
+    public var authorOrArtist: String
+    public var yearFrom: Int?
+    public var yearTo: Int?
+    public var uploadDate: String
+
+    public init(
+        sortBy: SearchSortOption = .popular,
+        statuses: Set<String> = [],
+        types: Set<MangaTypeOption> = [],
+        contentRatings: Set<ContentRatingOption> = [],
+        includedTags: Set<String> = [],
+        excludedTags: Set<String> = [],
+        includedTagsMode: TagMatchMode = .and,
+        excludedTagsMode: TagMatchMode = .or,
+        authorOrArtist: String = "",
+        yearFrom: Int? = nil,
+        yearTo: Int? = nil,
+        uploadDate: String = "Any time"
+    ) {
+        self.sortBy = sortBy
+        self.statuses = statuses
+        self.types = types
+        self.contentRatings = contentRatings
+        self.includedTags = includedTags
+        self.excludedTags = excludedTags
+        self.includedTagsMode = includedTagsMode
+        self.excludedTagsMode = excludedTagsMode
+        self.authorOrArtist = authorOrArtist
+        self.yearFrom = yearFrom
+        self.yearTo = yearTo
+        self.uploadDate = uploadDate
+    }
+
+    public func tagState(_ tag: String) -> TagFilterState {
+        if includedTags.contains(tag) { return .include }
+        if excludedTags.contains(tag) { return .exclude }
+        return .none
+    }
+
+    public mutating func cycleTag(_ tag: String) {
+        switch tagState(tag) {
+        case .none:
+            excludedTags.remove(tag)
+            includedTags.insert(tag)
+        case .include:
+            includedTags.remove(tag)
+            excludedTags.insert(tag)
+        case .exclude:
+            includedTags.remove(tag)
+            excludedTags.remove(tag)
+        }
+    }
+
+    public mutating func reset() {
+        self = SearchFilterState()
+    }
+
+    public mutating func sanitizeForNSFW(allowed: Bool) {
+        guard !allowed else { return }
+        contentRatings = contentRatings.filter { !$0.isNSFW }
+        let blocked = Set(SearchFilterCatalog.nsfwTags.map { $0.lowercased() })
+        includedTags = includedTags.filter { !blocked.contains($0.lowercased()) }
+    }
+
+    public var activeFilterCount: Int {
+        var count = 0
+        if sortBy != .popular { count += 1 }
+        count += statuses.count
+        count += types.count
+        count += contentRatings.count
+        count += includedTags.count
+        count += excludedTags.count
+        if !authorOrArtist.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { count += 1 }
+        if yearFrom != nil || yearTo != nil { count += 1 }
+        if uploadDate != "Any time" { count += 1 }
+        return count
+    }
+
+    public var isDefault: Bool {
+        activeFilterCount == 0
+    }
+
+    public func matches(manga: MangaRecord, allowNSFW: Bool, enforceUnknownMetadata: Bool = false) -> Bool {
+        if !allowNSFW && manga.isNSFW {
+            return false
+        }
+
+        if !contentRatings.isEmpty {
+            let wantsNSFWOnly = contentRatings.allSatisfy(\.isNSFW)
+            let wantsSafeOnly = contentRatings.allSatisfy { !$0.isNSFW }
+            if wantsNSFWOnly && !manga.isNSFW { return false }
+            if wantsSafeOnly && manga.isNSFW { return false }
+        }
+
+        if !statuses.isEmpty {
+            let lowerStatus = manga.status.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if !lowerStatus.isEmpty || enforceUnknownMetadata {
+                let matched = statuses.contains { target in
+                    lowerStatus.contains(target.lowercased())
+                }
+                if !matched { return false }
+            }
+        }
+
+        let authorQuery = authorOrArtist.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if !authorQuery.isEmpty {
+            let lowerAuthor = manga.author.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let isPlaceholder = lowerAuthor.isEmpty || lowerAuthor == "unknown" || lowerAuthor == manga.sourceName.lowercased()
+            if enforceUnknownMetadata || !isPlaceholder {
+                if !lowerAuthor.contains(authorQuery) {
+                    return false
+                }
+            }
+        }
+
+        let combinedTags = Set((manga.genres + manga.themes).map { $0.lowercased() })
+
+        if !types.isEmpty {
+            let haystack = (manga.genres + manga.themes + [manga.title, manga.synopsis])
+                .joined(separator: " ")
+                .lowercased()
+            if enforceUnknownMetadata || !combinedTags.isEmpty {
+                let matchedType = types.contains { t in
+                    haystack.contains(t.displayName.lowercased()) ||
+                    (t == .manga && !haystack.contains("manhwa") && !haystack.contains("manhua") && !haystack.contains("webtoon"))
+                }
+                if !matchedType { return false }
+            }
+        }
+
+        if !includedTags.isEmpty {
+            if enforceUnknownMetadata || !combinedTags.isEmpty {
+                let lowerIncluded = includedTags.map { $0.lowercased() }
+                let pass: Bool
+                switch includedTagsMode {
+                case .and:
+                    pass = lowerIncluded.allSatisfy { tag in
+                        combinedTags.contains(where: { $0.contains(tag) || tag.contains($0) })
+                    }
+                case .or:
+                    pass = lowerIncluded.contains { tag in
+                        combinedTags.contains(where: { $0.contains(tag) || tag.contains($0) })
+                    }
+                }
+                if !pass { return false }
+            }
+        }
+
+        if !excludedTags.isEmpty && !combinedTags.isEmpty {
+            let lowerExcluded = excludedTags.map { $0.lowercased() }
+            let hitExcluded: Bool
+            switch excludedTagsMode {
+            case .or:
+                hitExcluded = lowerExcluded.contains { tag in
+                    combinedTags.contains(where: { $0.contains(tag) || tag.contains($0) })
+                }
+            case .and:
+                hitExcluded = lowerExcluded.allSatisfy { tag in
+                    combinedTags.contains(where: { $0.contains(tag) || tag.contains($0) })
+                }
+            }
+            if hitExcluded { return false }
+        }
+
+        if uploadDate == "Recently Added" {
+            if Date().timeIntervalSince(manga.dateAdded) > 10 * 86400 { return false }
+        }
+
+        return true
+    }
+}
+
+public enum SearchFilterCatalog: Sendable {
+    public static let statuses: [String] = ["Ongoing", "Completed", "Hiatus", "Cancelled"]
+
+    public static let genres: [String] = [
+        "Action", "Adventure", "Comedy", "Crime", "Dark Fantasy",
+        "Drama", "Fantasy", "Historical", "Horror", "Isekai",
+        "Josei", "Martial Arts", "Mecha", "Medical", "Mystery",
+        "Philosophical", "Psychological", "Romance", "Sci-Fi",
+        "Seinen", "Shoujo", "Shounen", "Slice of Life", "Sports",
+        "Superhero", "Thriller", "Tragedy", "Wuxia"
+    ]
+
+    public static let themes: [String] = [
+        "Aliens", "Animals", "Cooking", "Cozy", "Cyberpunk",
+        "Delinquents", "Demons", "Ghosts", "Harem", "Knights",
+        "Mafia", "Magic", "Maritime", "Military", "Monsters",
+        "Music", "Ninja", "Noir", "Office Workers", "Post-Apocalyptic",
+        "Reincarnation", "Samurai", "School Life", "Supernatural",
+        "Survival", "Time Travel", "Vampires", "Video Games",
+        "Villainess", "Zombies"
+    ]
+
+    public static let nsfwTags: [String] = [
+        "Ecchi", "Erotica", "Gore", "Smut", "Adult",
+        "Doujinshi", "Sexual Violence", "Boys' Love", "Girls' Love"
+    ]
+
+    public struct SourceFilterCapabilities: Sendable {
+        public let sourceLabel: String
+        public let badgeText: String
+        public let supportsNativeTags: Bool
+        public let supportsNativeAuthor: Bool
+        public let supportsNativeYear: Bool
+        public let supportsNativeContentRating: Bool
+        public let supportsNativeType: Bool
+        public let note: String
+
+        public init(
+            sourceLabel: String,
+            badgeText: String,
+            supportsNativeTags: Bool,
+            supportsNativeAuthor: Bool,
+            supportsNativeYear: Bool,
+            supportsNativeContentRating: Bool,
+            supportsNativeType: Bool,
+            note: String
+        ) {
+            self.sourceLabel = sourceLabel
+            self.badgeText = badgeText
+            self.supportsNativeTags = supportsNativeTags
+            self.supportsNativeAuthor = supportsNativeAuthor
+            self.supportsNativeYear = supportsNativeYear
+            self.supportsNativeContentRating = supportsNativeContentRating
+            self.supportsNativeType = supportsNativeType
+            self.note = note
+        }
+    }
+
+    public static func capabilities(for source: SourceConfigRecord?) -> SourceFilterCapabilities {
+        guard let source else {
+            return SourceFilterCapabilities(
+                sourceLabel: "All Sources",
+                badgeText: "Hybrid Global Filters",
+                supportsNativeTags: true,
+                supportsNativeAuthor: true,
+                supportsNativeYear: true,
+                supportsNativeContentRating: true,
+                supportsNativeType: true,
+                note: "Sends native filters to MangaDex & WeebCentral, then refines results across all sources."
+            )
+        }
+        let rt = source.runtime.uppercased()
+        if rt == "MANGADEX" || source.baseUrl.lowercased().contains("mangadex.org") {
+            return SourceFilterCapabilities(
+                sourceLabel: source.name,
+                badgeText: "Full API Filters",
+                supportsNativeTags: true,
+                supportsNativeAuthor: true,
+                supportsNativeYear: true,
+                supportsNativeContentRating: true,
+                supportsNativeType: true,
+                note: "All tags (AND/OR), ratings, status, author, year, type & sort query MangaDex directly."
+            )
+        }
+        if source.id == "src-weebcentral" || source.baseUrl.lowercased().contains("weebcentral.com") {
+            return SourceFilterCapabilities(
+                sourceLabel: source.name,
+                badgeText: "Native Web Filters",
+                supportsNativeTags: true,
+                supportsNativeAuthor: false,
+                supportsNativeYear: false,
+                supportsNativeContentRating: true,
+                supportsNativeType: true,
+                note: "Status, type, include/exclude tags, adult filter & sort query WeebCentral directly; other fields refine results."
+            )
+        }
+        return SourceFilterCapabilities(
+            sourceLabel: source.name,
+            badgeText: "Smart Local Refinement",
+            supportsNativeTags: false,
+            supportsNativeAuthor: false,
+            supportsNativeYear: false,
+            supportsNativeContentRating: false,
+            supportsNativeType: false,
+            note: "\(source.name) uses keyword search; Genesis refines returned series with your active filters."
+        )
+    }
+}
+
 public struct SourceSearchQuery: Codable, Hashable, Sendable {
     public var query: String
     public var page: Int
@@ -581,6 +962,7 @@ public struct SourceSearchQuery: Codable, Hashable, Sendable {
     public var includeNSFW: Bool
     public var status: String?
     public var genre: String?
+    public var filters: SearchFilterState
 
     public init(
         query: String = "",
@@ -588,7 +970,8 @@ public struct SourceSearchQuery: Codable, Hashable, Sendable {
         sort: SourceFeedSort = .popular,
         includeNSFW: Bool = false,
         status: String? = nil,
-        genre: String? = nil
+        genre: String? = nil,
+        filters: SearchFilterState = SearchFilterState()
     ) {
         self.query = query
         self.page = max(1, page)
@@ -596,6 +979,7 @@ public struct SourceSearchQuery: Codable, Hashable, Sendable {
         self.includeNSFW = includeNSFW
         self.status = status
         self.genre = genre
+        self.filters = filters
     }
 }
 

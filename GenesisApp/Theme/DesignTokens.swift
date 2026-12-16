@@ -178,3 +178,21 @@ public extension Color {
         )
     }
 }
+
+public extension View {
+    func genesisThemedSheet(palette p: GenesisPalette) -> some View {
+        self
+            .tint(p.action)
+            .preferredColorScheme(p.colorScheme)
+            .background(p.canvas.ignoresSafeArea())
+    }
+
+    func genesisThemedList(palette p: GenesisPalette) -> some View {
+        self
+            .scrollContentBackground(.hidden)
+            .background(p.canvas.ignoresSafeArea())
+            .listRowBackground(p.surface)
+            .tint(p.action)
+            .preferredColorScheme(p.colorScheme)
+    }
+}

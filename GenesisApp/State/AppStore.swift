@@ -39,7 +39,10 @@ public final class AppStore {
         didSet { UserDefaults.standard.set(theme.rawValue, forKey: "genesis.theme") }
     }
     public var nsfwMode: NSFWMode {
-        didSet { UserDefaults.standard.set(nsfwMode.rawValue, forKey: "genesis.nsfwMode") }
+        didSet {
+            UserDefaults.standard.set(nsfwMode.rawValue, forKey: "genesis.nsfwMode")
+            browseFilters.sanitizeForNSFW(allowed: nsfwMode != .hide)
+        }
     }
     public var autoBestScanlation: Bool {
         didSet { UserDefaults.standard.set(autoBestScanlation, forKey: "genesis.autoBestScanlation") }
@@ -173,6 +176,7 @@ public final class AppStore {
     public var browseFilterGenre: String = ""
     public var browseFilterTheme: String = ""
     public var browseFilterDate: String = "Any time"
+    public var browseFilters: SearchFilterState = SearchFilterState()
 
     public var liveSearchResults: [MangaRecord] = []
     public var isLoadingLiveFeed: Bool = false
@@ -581,25 +585,40 @@ public final class AppStore {
         browseCurrentPage = 1
         canLoadMoreBrowse = true
         do {
+            var activeFilters = browseFilters
+            activeFilters.sanitizeForNSFW(allowed: nsfwMode != .hide)
+            let caps = SearchFilterCatalog.capabilities(for: source)
+            let allowNSFW = nsfwMode != .hide
+
             let provider = try sourceEngine.provider(for: source)
             let items = try await provider.fetchFeed(
                 query: SourceSearchQuery(
                     query: query,
                     page: 1,
                     sort: sort,
-                    includeNSFW: nsfwMode != .hide,
+                    includeNSFW: allowNSFW,
                     status: status,
-                    genre: genre
+                    genre: genre,
+                    filters: activeFilters
                 )
             )
             let byID = Dictionary(uniqueKeysWithValues: allManga.map { ($0.id, $0) })
-            liveSearchResults = items.map { summary in
+            let mapped = items.map { summary in
                 let candidateID = "\(summary.sourceId)::\(summary.id)"
                 if let existing = byID[candidateID] {
                     return existing
                 }
                 return summary.toMangaRecord(inLibrary: false)
             }
+            liveSearchResults = activeFilters.isDefault
+                ? mapped
+                : mapped.filter {
+                    activeFilters.matches(
+                        manga: $0,
+                        allowNSFW: allowNSFW,
+                        enforceUnknownMetadata: false
+                    ) || (caps.supportsNativeTags && caps.supportsNativeType)
+                }
             canLoadMoreBrowse = !items.isEmpty
             isLoadingLiveFeed = false
         } catch {
@@ -632,6 +651,8 @@ public final class AppStore {
         defer { isLoadingMoreLiveFeed = false }
         let nextPage = browseCurrentPage + 1
         do {
+            var activeFilters = browseFilters
+            activeFilters.sanitizeForNSFW(allowed: nsfwMode != .hide)
             let provider = try sourceEngine.provider(for: source)
             let items = try await provider.fetchFeed(
                 query: SourceSearchQuery(
@@ -640,7 +661,8 @@ public final class AppStore {
                     sort: sort,
                     includeNSFW: nsfwMode != .hide,
                     status: status,
-                    genre: genre
+                    genre: genre,
+                    filters: activeFilters
                 )
             )
             let byID = Dictionary(uniqueKeysWithValues: allManga.map { ($0.id, $0) })
@@ -688,7 +710,10 @@ public final class AppStore {
         globalSearchTask = nil
 
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else {
+        var activeFilters = browseFilters
+        activeFilters.sanitizeForNSFW(allowed: nsfwMode != .hide)
+
+        guard !trimmed.isEmpty || !activeFilters.isDefault else {
             isSearchingAllSources = false
             globalSearchResults = []
             globalSearchLastQuery = ""
@@ -705,7 +730,7 @@ public final class AppStore {
         guard !eligible.isEmpty else {
             isSearchingAllSources = false
             globalSearchResults = []
-            globalSearchLastQuery = trimmed
+            globalSearchLastQuery = trimmed.isEmpty ? "Filtered" : trimmed
             globalSearchFailedSources = []
             globalSearchStatusText = "No live sources installed"
             return
@@ -715,9 +740,10 @@ public final class AppStore {
         let gFilter = genre?.isEmpty == true ? nil : genre
         let engine = self.sourceEngine
         let totalSources = eligible.count
+        let frozenFilters = activeFilters
 
         isSearchingAllSources = true
-        globalSearchLastQuery = trimmed
+        globalSearchLastQuery = trimmed.isEmpty ? "Filtered Search" : trimmed
         globalSearchResults = []
         globalSearchFailedSources = []
         globalSearchStatusText = "Searching \(totalSources) sources (0/\(totalSources))..."
@@ -741,13 +767,17 @@ public final class AppStore {
                                     sort: sort,
                                     includeNSFW: includeNSFW,
                                     status: stFilter,
-                                    genre: gFilter
+                                    genre: gFilter,
+                                    filters: frozenFilters
                                 )
                             )
                             let mapped = items.map { summary in
                                 summary.toMangaRecord(inLibrary: false)
                             }
-                            return (src.name, mapped, false)
+                            let refined = frozenFilters.isDefault
+                                ? mapped
+                                : mapped.filter { frozenFilters.matches(manga: $0, allowNSFW: includeNSFW) }
+                            return (src.name, refined, false)
                         } catch {
                             return (src.name, [], true)
                         }
@@ -767,9 +797,14 @@ public final class AppStore {
                         }
                     }
                     self.globalSearchResults = mergedById.values.sorted { a, b in
-                        let sa = TitleSimilarity.score(query: trimmed, candidate: a.title)
-                        let sb = TitleSimilarity.score(query: trimmed, candidate: b.title)
-                        if abs(sa - sb) > 0.01 { return sa > sb }
+                        if !trimmed.isEmpty {
+                            let sa = TitleSimilarity.score(query: trimmed, candidate: a.title)
+                            let sb = TitleSimilarity.score(query: trimmed, candidate: b.title)
+                            if abs(sa - sb) > 0.01 { return sa > sb }
+                        }
+                        if frozenFilters.sortBy == .titleAsc {
+                            return a.title.localizedCaseInsensitiveCompare(b.title) == .orderedAscending
+                        }
                         return a.title < b.title
                     }
                     self.globalSearchStatusText = "Searching \(totalSources) sources (\(completed)/\(totalSources))..."

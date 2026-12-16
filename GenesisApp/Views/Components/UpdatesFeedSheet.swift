@@ -90,6 +90,7 @@ public struct UpdatesFeedSheet: View {
                     }
                 }
             }
+            .genesisThemedList(palette: p)
             .navigationTitle("Chapter Updates")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

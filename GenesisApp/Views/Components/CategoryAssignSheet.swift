@@ -81,7 +81,11 @@ public struct CategoryAssignSheet: View {
                     }
                 }
                 .listStyle(.insetGrouped)
+                .genesisThemedList(palette: p)
             }
+            .background(p.canvas.ignoresSafeArea())
+            .tint(p.action)
+            .preferredColorScheme(p.colorScheme)
             .navigationTitle(addingToLibrary && !manga.inLibrary ? "Add to Library" : "Library Categories")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

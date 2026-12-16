@@ -1387,4 +1387,114 @@ struct GenesisCoreTests {
         #expect(strippedRef == nil)
         #expect(preservedKey == "k-123")
     }
+
+    @Test("SearchFilterState handles 3-state tag cycling, AND/OR matching, author, status, and NSFW sanitization")
+    func testSearchFilterStateToggleAndMatching() {
+        var state = SearchFilterState()
+        let initialDefault = state.isDefault
+        #expect(initialDefault == true)
+
+        state.cycleTag("Action")
+        let afterFirstTap = state.tagState("Action")
+        #expect(afterFirstTap == .include)
+
+        state.cycleTag("Action")
+        let afterSecondTap = state.tagState("Action")
+        #expect(afterSecondTap == .exclude)
+
+        state.cycleTag("Action")
+        let afterThirdTap = state.tagState("Action")
+        #expect(afterThirdTap == .none)
+
+        state.includedTags = ["Dark Fantasy", "Romance"]
+        state.includedTagsMode = .and
+        state.excludedTags = ["Horror"]
+        state.statuses = ["Ongoing"]
+        state.authorOrArtist = "Morikawa"
+        state.contentRatings = [.safe, .pornographic]
+
+        let sample = MangaRecord(
+            id: "filter-sample",
+            sourceId: "src-mangadex",
+            sourceName: "MangaDex",
+            url: "u",
+            title: "Ashen Crown",
+            author: "K. Morikawa",
+            genresCSV: "Dark Fantasy, Action",
+            themesCSV: "Knights",
+            status: "Ongoing",
+            isNSFW: false
+        )
+
+        let strictAndMatch = state.matches(manga: sample, allowNSFW: true, enforceUnknownMetadata: true)
+        #expect(strictAndMatch == false)
+
+        state.includedTagsMode = .or
+        let orMatch = state.matches(manga: sample, allowNSFW: true, enforceUnknownMetadata: true)
+        #expect(orMatch == true)
+
+        state.excludedTags = ["Action"]
+        let excludedMatch = state.matches(manga: sample, allowNSFW: true, enforceUnknownMetadata: true)
+        #expect(excludedMatch == false)
+
+        state.includedTags.insert("Erotica")
+        state.sanitizeForNSFW(allowed: false)
+        let hasPornographicAfterSanitize = state.contentRatings.contains(.pornographic)
+        let hasEroticaAfterSanitize = state.includedTags.contains("Erotica")
+        #expect(hasPornographicAfterSanitize == false)
+        #expect(hasEroticaAfterSanitize == false)
+    }
+
+    @Test("MangaDexSourceProvider encodes tags, AND/OR modes, language, status, rating, author, year, and sort")
+    func testMangaDexFilterQueryItemBuilder() {
+        var filters = SearchFilterState()
+        filters.sortBy = .rating
+        filters.statuses = ["Completed"]
+        filters.types = [.manhwa]
+        filters.contentRatings = [.safe, .suggestive]
+        filters.includedTags = ["Action", "Isekai"]
+        filters.excludedTags = ["Harem"]
+        filters.includedTagsMode = .and
+        filters.excludedTagsMode = .or
+        filters.authorOrArtist = "Chugong"
+        filters.yearFrom = 2018
+        filters.yearTo = 2018
+
+        let query = SourceSearchQuery(
+            query: "",
+            page: 1,
+            sort: .popular,
+            includeNSFW: false,
+            filters: filters
+        )
+        let tagMap: [String: String] = [
+            "action": "tag-action-uuid",
+            "isekai": "tag-isekai-uuid",
+            "harem": "tag-harem-uuid"
+        ]
+        let items = MangaDexSourceProvider.buildFeedQueryItems(
+            query: query,
+            tagUUIDByName: tagMap,
+            authorUUIDs: ["author-chugong-uuid"]
+        )
+
+        let hasOrderRating = items.contains(URLQueryItem(name: "order[rating]", value: "desc"))
+        let hasLangKo = items.contains(URLQueryItem(name: "originalLanguage[]", value: "ko"))
+        let hasStatusCompleted = items.contains(URLQueryItem(name: "status[]", value: "completed"))
+        let hasIncludeMode = items.contains(URLQueryItem(name: "includedTagsMode", value: "AND"))
+        let hasExcludeMode = items.contains(URLQueryItem(name: "excludedTagsMode", value: "OR"))
+        let hasActionTag = items.contains(URLQueryItem(name: "includedTags[]", value: "tag-action-uuid"))
+        let hasHaremExcluded = items.contains(URLQueryItem(name: "excludedTags[]", value: "tag-harem-uuid"))
+        let hasAuthor = items.contains(URLQueryItem(name: "authors[]", value: "author-chugong-uuid"))
+        let hasYear = items.contains(URLQueryItem(name: "year", value: "2018"))
+        #expect(hasOrderRating == true)
+        #expect(hasLangKo == true)
+        #expect(hasStatusCompleted == true)
+        #expect(hasIncludeMode == true)
+        #expect(hasExcludeMode == true)
+        #expect(hasActionTag == true)
+        #expect(hasHaremExcluded == true)
+        #expect(hasAuthor == true)
+        #expect(hasYear == true)
+    }
 }

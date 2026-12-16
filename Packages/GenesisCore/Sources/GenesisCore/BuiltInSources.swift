@@ -10,21 +10,57 @@ public enum BuiltInSources {
       version: "2.1.0",
       isNSFW: false,
 
-      getPopular: function(page) {
+      getPopular: function(page, filters) {
         var offset = (Math.max(1, page || 1) - 1) * 24;
-        return this._fetch(this.baseUrl + "/search/data?limit=24&offset=" + offset + "&sort=Popularity&order=Descending&display_mode=Full%20Display");
+        var extra = this._buildFilterParams(filters, "Popularity");
+        return this._fetch(this.baseUrl + "/search/data?limit=24&offset=" + offset + "&display_mode=Full%20Display" + extra);
       },
 
-      getLatest: function(page) {
+      getLatest: function(page, filters) {
         var offset = (Math.max(1, page || 1) - 1) * 24;
-        return this._fetch(this.baseUrl + "/search/data?limit=24&offset=" + offset + "&sort=Latest%20Updates&order=Descending&display_mode=Full%20Display");
+        var extra = this._buildFilterParams(filters, "Latest%20Updates");
+        return this._fetch(this.baseUrl + "/search/data?limit=24&offset=" + offset + "&display_mode=Full%20Display" + extra);
       },
 
-      search: function(query, page) {
+      search: function(query, page, filters) {
         var offset = (Math.max(1, page || 1) - 1) * 24;
         var q = genesis.encodeURIComponent(query || "");
-        var url = this.baseUrl + "/search/data?limit=24&offset=" + offset + "&sort=Best%20Match&order=Descending&display_mode=Full%20Display&text=" + q;
+        var extra = this._buildFilterParams(filters, q ? "Best%20Match" : "Popularity");
+        var url = this.baseUrl + "/search/data?limit=24&offset=" + offset + "&display_mode=Full%20Display&text=" + q + extra;
         return this._fetch(url);
+      },
+
+      _buildFilterParams: function(filters, defaultSort) {
+        var f = filters || {};
+        var sort = defaultSort || "Popularity";
+        if (f.sortBy === "latest" || f.sortBy === "recentlyAdded") sort = "Latest%20Updates";
+        else if (f.sortBy === "titleAsc") sort = "Alphabetical";
+        else if (f.sortBy === "popular") sort = "Popularity";
+        var order = (f.sortBy === "titleAsc") ? "Ascending" : "Descending";
+        var qs = "&sort=" + sort + "&order=" + order;
+        if (f.includeNSFW === false) qs += "&adult=False";
+        if (f.statuses && f.statuses.length) {
+          for (var i = 0; i < f.statuses.length; i++) {
+            qs += "&included_status=" + genesis.encodeURIComponent(f.statuses[i]);
+          }
+        }
+        if (f.types && f.types.length) {
+          for (var i = 0; i < f.types.length; i++) {
+            if (f.types[i] === "Webtoon") continue;
+            qs += "&included_type=" + genesis.encodeURIComponent(f.types[i]);
+          }
+        }
+        if (f.includedTags && f.includedTags.length) {
+          for (var i = 0; i < f.includedTags.length; i++) {
+            qs += "&included_tag=" + genesis.encodeURIComponent(f.includedTags[i]);
+          }
+        }
+        if (f.excludedTags && f.excludedTags.length) {
+          for (var i = 0; i < f.excludedTags.length; i++) {
+            qs += "&excluded_tag=" + genesis.encodeURIComponent(f.excludedTags[i]);
+          }
+        }
+        return qs;
       },
 
       _fetch: function(url) {

@@ -59,6 +59,8 @@ public struct TrendingAllSheet: View {
                     .accessibilityIdentifier("trending-all-list")
                 }
             }
+            .tint(p.action)
+            .preferredColorScheme(p.colorScheme)
             .navigationTitle("Trending · \(sourceTitle)")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

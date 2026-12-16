@@ -24,24 +24,28 @@ public struct BrowseView: View {
     public init() {}
 
     private var filteredSearchResults: [MangaRecord] {
+        var f = store.browseFilters
+        let allowNSFW = store.nsfwMode != .hide
+        f.sanitizeForNSFW(allowed: allowNSFW)
+
         let base = store.visibleManga.filter { manga in
             if store.browseSelectedSourceName != "All Sources" && !manga.sourceName.localizedCaseInsensitiveContains(store.browseSelectedSourceName) {
                 return false
             }
-            if store.browseFilterStatus != "Any" && manga.status != store.browseFilterStatus { return false }
-            if !store.browseFilterGenre.isEmpty && !manga.genres.contains(store.browseFilterGenre) { return false }
-            if !store.browseFilterTheme.isEmpty && !manga.themes.contains(store.browseFilterTheme) { return false }
-            if store.browseFilterDate == "Recently Added" && Date().timeIntervalSince(manga.dateAdded) > 10 * 86400 { return false }
             if !store.browseSearchQuery.trimmingCharacters(in: .whitespaces).isEmpty {
                 let q = store.browseSearchQuery.lowercased()
-                return manga.title.lowercased().contains(q)
+                let hit = manga.title.lowercased().contains(q)
                     || manga.author.lowercased().contains(q)
                     || manga.genresCSV.lowercased().contains(q)
+                if !hit { return false }
             }
-            return true
+            return f.matches(manga: manga, allowNSFW: allowNSFW, enforceUnknownMetadata: true)
         }
         return base.sorted { a, b in
-            if store.browseFeedSort == "latest" {
+            if f.sortBy == .titleAsc {
+                return a.title.localizedCaseInsensitiveCompare(b.title) == .orderedAscending
+            }
+            if store.browseFeedSort == "latest" || f.sortBy == .latest || f.sortBy == .recentlyAdded {
                 return a.dateAdded > b.dateAdded
             }
             return a.totalMinutesRead > b.totalMinutesRead
@@ -161,6 +165,9 @@ public struct BrowseView: View {
                         HStack(spacing: 2) {
                             Button {
                                 store.browseFeedSort = "popular"
+                                if store.browseFilters.sortBy == .latest || store.browseFilters.sortBy == .recentlyAdded {
+                                    store.browseFilters.sortBy = .popular
+                                }
                                 Haptics.selection()
                             } label: {
                                 Text("Popular")
@@ -172,6 +179,7 @@ public struct BrowseView: View {
                             }
                             Button {
                                 store.browseFeedSort = "latest"
+                                store.browseFilters.sortBy = .latest
                                 Haptics.selection()
                             } label: {
                                 Text("Latest")
@@ -188,14 +196,22 @@ public struct BrowseView: View {
                         Spacer()
 
                         Button { showFilterSheet = true } label: {
-                            Label("Filters", systemImage: "line.3.horizontal.decrease.circle")
-                                .font(.caption.weight(.bold))
-                                .foregroundStyle(p.actionText)
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 7)
-                                .background(p.actionSoft, in: Capsule())
+                            let filterCount = store.browseFilters.activeFilterCount
+                            Label(
+                                filterCount > 0 ? "Filters · \(filterCount)" : "Filters",
+                                systemImage: "line.3.horizontal.decrease.circle"
+                            )
+                            .font(.caption.weight(.bold))
+                            .foregroundStyle(filterCount > 0 ? p.onAction : p.actionText)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 7)
+                            .background(filterCount > 0 ? p.action : p.actionSoft, in: Capsule())
                         }
                         .accessibilityIdentifier("search-filter-btn")
+                    }
+
+                    if !store.browseFilters.isDefault {
+                        activeFilterChipsStrip(palette: p)
                     }
                 }
             }
@@ -383,8 +399,9 @@ public struct BrowseView: View {
             }
         }
         .sheet(isPresented: $showFilterSheet) {
-            filterSheet(palette: p)
-                .presentationDetents([.medium, .large])
+            SearchFilterSheet(activeSource: activeLiveSource) {
+                triggerLiveFetchIfNeeded()
+            }
         }
         .sheet(isPresented: $showRepoSheet) {
             NavigationStack {
@@ -436,6 +453,7 @@ public struct BrowseView: View {
                             .foregroundStyle(.secondary)
                     }
                 }
+                .genesisThemedList(palette: p)
                 .navigationTitle("Add Source Repo")
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
@@ -524,6 +542,7 @@ public struct BrowseView: View {
                         }
                     }
                 }
+                .genesisThemedList(palette: p)
                 .navigationTitle("Manage Sources")
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
@@ -939,59 +958,81 @@ public struct BrowseView: View {
         .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder(p.cardRim, lineWidth: 1))
     }
 
-    private func filterSheet(palette p: GenesisPalette) -> some View {
-        @Bindable var bindableStore = store
-        return NavigationStack {
-            Form {
-                Section("Upload Date & Recency") {
-                    Picker("Date", selection: $bindableStore.browseFilterDate) {
-                        ForEach(["Any time", "Today", "Last 7 days", "Recently Added"], id: \.self) { Text($0) }
-                    }
-                    .pickerStyle(.segmented)
-                }
-                Section("Publication Status") {
-                    Picker("Status", selection: $bindableStore.browseFilterStatus) {
-                        ForEach(["Any", "Ongoing", "Completed"], id: \.self) { Text($0) }
-                    }
-                    .pickerStyle(.segmented)
-                }
-                Section("Tags & Genres") {
-                    Picker("Genre", selection: $bindableStore.browseFilterGenre) {
-                        Text("Any").tag("")
-                        ForEach(["Dark Fantasy", "Action", "Mystery", "Cyberpunk", "Slice of Life", "Romance", "Adventure"], id: \.self) {
-                            Text($0).tag($0)
-                        }
-                    }
-                }
-                Section("Themes") {
-                    Picker("Theme", selection: $bindableStore.browseFilterTheme) {
-                        Text("Any").tag("")
-                        ForEach(["Post-Apocalyptic", "Knights", "Maritime", "Noir", "Cozy"], id: \.self) {
-                            Text($0).tag($0)
-                        }
-                    }
-                }
-            }
-            .navigationTitle("Filter Search")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Reset") {
-                        store.browseFilterStatus = "Any"
-                        store.browseFilterGenre = ""
-                        store.browseFilterTheme = ""
-                        store.browseFilterDate = "Any time"
+    private func activeFilterChipsStrip(palette p: GenesisPalette) -> some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 6) {
+                ForEach(Array(store.browseFilters.statuses).sorted(), id: \.self) { st in
+                    removableFilterChip(label: st, isDanger: false, palette: p) {
+                        store.browseFilters.statuses.remove(st)
                         triggerLiveFetchIfNeeded()
                     }
                 }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Apply") {
-                        showFilterSheet = false
+                ForEach(Array(store.browseFilters.types), id: \.id) { tp in
+                    removableFilterChip(label: tp.displayName, isDanger: false, palette: p) {
+                        store.browseFilters.types.remove(tp)
                         triggerLiveFetchIfNeeded()
                     }
                 }
+                ForEach(Array(store.browseFilters.includedTags).sorted(), id: \.self) { tag in
+                    removableFilterChip(label: "+ \(tag)", isDanger: false, palette: p) {
+                        store.browseFilters.includedTags.remove(tag)
+                        triggerLiveFetchIfNeeded()
+                    }
+                }
+                ForEach(Array(store.browseFilters.excludedTags).sorted(), id: \.self) { tag in
+                    removableFilterChip(label: "− \(tag)", isDanger: true, palette: p) {
+                        store.browseFilters.excludedTags.remove(tag)
+                        triggerLiveFetchIfNeeded()
+                    }
+                }
+                if !store.browseFilters.authorOrArtist.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    removableFilterChip(label: "By: \(store.browseFilters.authorOrArtist)", isDanger: false, palette: p) {
+                        store.browseFilters.authorOrArtist = ""
+                        triggerLiveFetchIfNeeded()
+                    }
+                }
+                if store.browseFilters.yearFrom != nil || store.browseFilters.yearTo != nil {
+                    let fromStr = store.browseFilters.yearFrom.map(String.init) ?? "Any"
+                    let toStr = store.browseFilters.yearTo.map(String.init) ?? "Any"
+                    removableFilterChip(label: "\(fromStr)–\(toStr)", isDanger: false, palette: p) {
+                        store.browseFilters.yearFrom = nil
+                        store.browseFilters.yearTo = nil
+                        triggerLiveFetchIfNeeded()
+                    }
+                }
+                Button("Clear all") {
+                    store.browseFilters.reset()
+                    store.browseFilterStatus = "Any"
+                    store.browseFilterGenre = ""
+                    store.browseFilterTheme = ""
+                    store.browseFilterDate = "Any time"
+                    triggerLiveFetchIfNeeded()
+                }
+                .font(.caption2.weight(.bold))
+                .foregroundStyle(p.actionText)
+                .padding(.horizontal, 6)
             }
+            .padding(.top, 2)
         }
+    }
+
+    private func removableFilterChip(label: String, isDanger: Bool, palette p: GenesisPalette, onRemove: @escaping () -> Void) -> some View {
+        Button {
+            Haptics.selection()
+            onRemove()
+        } label: {
+            HStack(spacing: 4) {
+                Text(label)
+                Image(systemName: "xmark")
+                    .font(.system(size: 8, weight: .bold))
+            }
+            .font(.caption2.weight(.semibold))
+            .foregroundStyle(isDanger ? Color(hex: "#FF6473") : p.actionText)
+            .padding(.horizontal, 9)
+            .padding(.vertical, 4)
+            .background(isDanger ? Color(hex: "#D93648").opacity(0.18) : p.actionSoft, in: Capsule())
+        }
+        .buttonStyle(.plain)
     }
 
     // MARK: - Live Source Helpers & Custom JS Editor
@@ -1063,6 +1104,7 @@ public struct BrowseView: View {
                         .frame(minHeight: 280)
                 }
             }
+            .genesisThemedList(palette: p)
             .navigationTitle(editingSourceId == nil ? "Custom JS Source" : "Edit Source Script")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

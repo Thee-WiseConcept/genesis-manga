@@ -373,13 +373,28 @@ public struct JavaScriptSourceProvider: MangaSourceProvider, Sendable {
             }
 
             let trimmed = query.query.trimmingCharacters(in: .whitespacesAndNewlines)
+            var jsFilters: [String: Any] = [
+                "sortBy": query.filters.sortBy.rawValue,
+                "includeNSFW": query.includeNSFW,
+                "statuses": Array(query.filters.statuses),
+                "types": query.filters.types.map(\.displayName),
+                "includedTags": Array(query.filters.includedTags),
+                "excludedTags": Array(query.filters.excludedTags),
+                "includedTagsMode": query.filters.includedTagsMode.rawValue.uppercased(),
+                "excludedTagsMode": query.filters.excludedTagsMode.rawValue.uppercased(),
+                "author": query.filters.authorOrArtist
+            ]
+            if let yf = query.filters.yearFrom { jsFilters["yearFrom"] = yf }
+            if let yt = query.filters.yearTo { jsFilters["yearTo"] = yt }
+
+            let effectiveFeedSort = query.filters.sortBy == .popular ? query.sort : query.filters.sortBy.feedSort
             let resultValue: JSValue?
             if !trimmed.isEmpty {
-                resultValue = try Self.callMethod("search", on: sourceObj, args: [trimmed, query.page], in: ctx, challengeBox: challengeBox, sourceName: cfg.name)
-            } else if query.sort == .latest, let fn = sourceObj.objectForKeyedSubscript("getLatest"), !fn.isUndefined {
-                resultValue = try Self.callMethod("getLatest", on: sourceObj, args: [query.page], in: ctx, challengeBox: challengeBox, sourceName: cfg.name)
+                resultValue = try Self.callMethod("search", on: sourceObj, args: [trimmed, query.page, jsFilters], in: ctx, challengeBox: challengeBox, sourceName: cfg.name)
+            } else if effectiveFeedSort == .latest, let fn = sourceObj.objectForKeyedSubscript("getLatest"), !fn.isUndefined {
+                resultValue = try Self.callMethod("getLatest", on: sourceObj, args: [query.page, jsFilters], in: ctx, challengeBox: challengeBox, sourceName: cfg.name)
             } else {
-                resultValue = try Self.callMethod("getPopular", on: sourceObj, args: [query.page], in: ctx, challengeBox: challengeBox, sourceName: cfg.name)
+                resultValue = try Self.callMethod("getPopular", on: sourceObj, args: [query.page, jsFilters], in: ctx, challengeBox: challengeBox, sourceName: cfg.name)
             }
 
             guard let rawArray = resultValue?.toObject() as? [[String: Any]] else {
@@ -676,6 +691,39 @@ public struct JavaScriptSourceProvider: MangaSourceProvider, Sendable {
 
 // MARK: - Official MangaDex v5 REST API Provider
 
+private actor MangaDexTagCache {
+    static let shared = MangaDexTagCache()
+    private var tagUUIDByLowerName: [String: String] = [:]
+
+    func loadTagsIfNeeded(apiBase: String, sourceName: String) async -> [String: String] {
+        if !tagUUIDByLowerName.isEmpty {
+            return tagUUIDByLowerName
+        }
+        guard let url = URL(string: "\(apiBase)/manga/tag"),
+              let data = try? await SourceHTTP.asyncData(url: url, sourceName: sourceName),
+              let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let list = root["data"] as? [[String: Any]] else {
+            return tagUUIDByLowerName
+        }
+        var map: [String: String] = [:]
+        for entry in list {
+            guard let id = entry["id"] as? String,
+                  let attrs = entry["attributes"] as? [String: Any],
+                  let nameMap = attrs["name"] as? [String: String] else { continue }
+            for val in nameMap.values {
+                let norm = val.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                if !norm.isEmpty && map[norm] == nil {
+                    map[norm] = id
+                }
+            }
+        }
+        if !map.isEmpty {
+            tagUUIDByLowerName = map
+        }
+        return tagUUIDByLowerName
+    }
+}
+
 public struct MangaDexSourceProvider: MangaSourceProvider, Sendable {
     public let sourceConfig: SourceConfigRecord
     private let apiBase = "https://api.mangadex.org"
@@ -684,8 +732,11 @@ public struct MangaDexSourceProvider: MangaSourceProvider, Sendable {
         self.sourceConfig = sourceConfig
     }
 
-    public func fetchFeed(query: SourceSearchQuery) async throws -> [RemoteMangaSummary] {
-        var comps = URLComponents(string: "\(apiBase)/manga")!
+    public static func buildFeedQueryItems(
+        query: SourceSearchQuery,
+        tagUUIDByName: [String: String] = [:],
+        authorUUIDs: [String] = []
+    ) -> [URLQueryItem] {
         var items: [URLQueryItem] = [
             URLQueryItem(name: "limit", value: "25"),
             URLQueryItem(name: "offset", value: "\((max(1, query.page) - 1) * 25)"),
@@ -694,28 +745,195 @@ public struct MangaDexSourceProvider: MangaSourceProvider, Sendable {
             URLQueryItem(name: "hasAvailableChapters", value: "true")
         ]
 
+        let filters = query.filters
         let trimmed = query.query.trimmingCharacters(in: .whitespacesAndNewlines)
         if !trimmed.isEmpty {
             items.append(URLQueryItem(name: "title", value: trimmed))
-            items.append(URLQueryItem(name: "order[relevance]", value: "desc"))
-        } else if query.sort == .latest {
-            items.append(URLQueryItem(name: "order[latestUploadedChapter]", value: "desc"))
+        }
+
+        let sortOption: SearchSortOption
+        if filters.sortBy == .popular && query.sort == .latest {
+            sortOption = .latest
+        } else if filters.sortBy == .popular && !trimmed.isEmpty {
+            sortOption = .relevance
         } else {
+            sortOption = filters.sortBy
+        }
+
+        switch sortOption {
+        case .popular:
             items.append(URLQueryItem(name: "order[followedCount]", value: "desc"))
+        case .latest:
+            items.append(URLQueryItem(name: "order[latestUploadedChapter]", value: "desc"))
+        case .relevance:
+            items.append(URLQueryItem(name: "order[relevance]", value: "desc"))
+        case .rating:
+            items.append(URLQueryItem(name: "order[rating]", value: "desc"))
+        case .recentlyAdded:
+            items.append(URLQueryItem(name: "order[createdAt]", value: "desc"))
+        case .yearDesc:
+            items.append(URLQueryItem(name: "order[year]", value: "desc"))
+        case .yearAsc:
+            items.append(URLQueryItem(name: "order[year]", value: "asc"))
+        case .titleAsc:
+            items.append(URLQueryItem(name: "order[title]", value: "asc"))
         }
 
-        items.append(URLQueryItem(name: "contentRating[]", value: "safe"))
-        items.append(URLQueryItem(name: "contentRating[]", value: "suggestive"))
-        if query.includeNSFW {
-            items.append(URLQueryItem(name: "contentRating[]", value: "erotica"))
-            items.append(URLQueryItem(name: "contentRating[]", value: "pornographic"))
+        if !filters.contentRatings.isEmpty {
+            let validRatings = filters.contentRatings.filter { query.includeNSFW || !$0.isNSFW }
+            if validRatings.isEmpty {
+                items.append(URLQueryItem(name: "contentRating[]", value: "safe"))
+                items.append(URLQueryItem(name: "contentRating[]", value: "suggestive"))
+            } else {
+                for r in validRatings.sorted(by: { $0.rawValue < $1.rawValue }) {
+                    items.append(URLQueryItem(name: "contentRating[]", value: r.rawValue))
+                }
+            }
+        } else {
+            items.append(URLQueryItem(name: "contentRating[]", value: "safe"))
+            items.append(URLQueryItem(name: "contentRating[]", value: "suggestive"))
+            if query.includeNSFW {
+                items.append(URLQueryItem(name: "contentRating[]", value: "erotica"))
+                items.append(URLQueryItem(name: "contentRating[]", value: "pornographic"))
+            }
         }
 
-        if let st = query.status, st != "Any" {
+        if !filters.statuses.isEmpty {
+            for st in filters.statuses.sorted() {
+                items.append(URLQueryItem(name: "status[]", value: st.lowercased()))
+            }
+        } else if let st = query.status, st != "Any" {
             items.append(URLQueryItem(name: "status[]", value: st.lowercased()))
         }
 
-        comps.queryItems = items
+        if !filters.types.isEmpty {
+            var langs: Set<String> = []
+            for t in filters.types {
+                switch t {
+                case .manga: langs.insert("ja")
+                case .manhwa: langs.insert("ko")
+                case .manhua:
+                    langs.insert("zh")
+                    langs.insert("zh-hk")
+                case .webtoon:
+                    langs.insert("ko")
+                case .oneShot, .doujinshi:
+                    break
+                }
+            }
+            for lang in langs.sorted() {
+                items.append(URLQueryItem(name: "originalLanguage[]", value: lang))
+            }
+        }
+
+        if let yf = filters.yearFrom, let yt = filters.yearTo, yf == yt {
+            items.append(URLQueryItem(name: "year", value: "\(yf)"))
+        }
+
+        for aId in authorUUIDs {
+            items.append(URLQueryItem(name: "authors[]", value: aId))
+        }
+
+        var includeUUIDs: [String] = []
+        for tag in filters.includedTags.sorted() {
+            if let uuid = tagUUIDByName[tag.lowercased()] {
+                includeUUIDs.append(uuid)
+            }
+        }
+        if !filters.includedTags.isEmpty && includeUUIDs.isEmpty,
+           let gFallback = query.genre, !gFallback.isEmpty,
+           let uuid = tagUUIDByName[gFallback.lowercased()] {
+            includeUUIDs.append(uuid)
+        } else if filters.includedTags.isEmpty,
+                  let gFallback = query.genre, !gFallback.isEmpty,
+                  let uuid = tagUUIDByName[gFallback.lowercased()] {
+            includeUUIDs.append(uuid)
+        }
+
+        for typeOpt in filters.types {
+            if typeOpt == .oneShot, let uuid = tagUUIDByName["oneshot"] {
+                includeUUIDs.append(uuid)
+            } else if typeOpt == .doujinshi, let uuid = tagUUIDByName["doujinshi"] {
+                includeUUIDs.append(uuid)
+            } else if typeOpt == .webtoon, let uuid = tagUUIDByName["long strip"] {
+                includeUUIDs.append(uuid)
+            }
+        }
+
+        if !includeUUIDs.isEmpty {
+            for uuid in Set(includeUUIDs).sorted() {
+                items.append(URLQueryItem(name: "includedTags[]", value: uuid))
+            }
+            items.append(URLQueryItem(name: "includedTagsMode", value: filters.includedTagsMode.rawValue.uppercased()))
+        }
+
+        var excludeUUIDs: [String] = []
+        for tag in filters.excludedTags.sorted() {
+            if let uuid = tagUUIDByName[tag.lowercased()] {
+                excludeUUIDs.append(uuid)
+            }
+        }
+        if !excludeUUIDs.isEmpty {
+            for uuid in Set(excludeUUIDs).sorted() {
+                items.append(URLQueryItem(name: "excludedTags[]", value: uuid))
+            }
+            items.append(URLQueryItem(name: "excludedTagsMode", value: filters.excludedTagsMode.rawValue.uppercased()))
+        }
+
+        if filters.uploadDate == "Today" || filters.uploadDate == "Last 7 days" {
+            let days = filters.uploadDate == "Today" ? -1 : -7
+            if let since = Calendar.current.date(byAdding: .day, value: days, to: Date()) {
+                let df = DateFormatter()
+                df.locale = Locale(identifier: "en_US_POSIX")
+                df.timeZone = TimeZone(secondsFromGMT: 0)
+                df.dateFormat = "yyyy-MM-dd'T'HH:mm:ss"
+                items.append(URLQueryItem(name: "updatedAtSince", value: df.string(from: since)))
+            }
+        }
+
+        return items
+    }
+
+    private func resolveAuthorUUIDs(name: String) async -> [String] {
+        let clean = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty,
+              var comps = URLComponents(string: "\(apiBase)/author") else {
+            return []
+        }
+        comps.queryItems = [
+            URLQueryItem(name: "name", value: clean),
+            URLQueryItem(name: "limit", value: "5")
+        ]
+        guard let url = comps.url,
+              let data = try? await SourceHTTP.asyncData(url: url, sourceName: sourceConfig.name),
+              let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let list = root["data"] as? [[String: Any]] else {
+            return []
+        }
+        return list.compactMap { $0["id"] as? String }
+    }
+
+    public func fetchFeed(query: SourceSearchQuery) async throws -> [RemoteMangaSummary] {
+        let needsTags = !query.filters.includedTags.isEmpty
+            || !query.filters.excludedTags.isEmpty
+            || !(query.genre?.isEmpty ?? true)
+            || query.filters.types.contains(.oneShot)
+            || query.filters.types.contains(.doujinshi)
+            || query.filters.types.contains(.webtoon)
+
+        let tagMap = needsTags
+            ? await MangaDexTagCache.shared.loadTagsIfNeeded(apiBase: apiBase, sourceName: sourceConfig.name)
+            : [:]
+        let authorIds = !query.filters.authorOrArtist.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? await resolveAuthorUUIDs(name: query.filters.authorOrArtist)
+            : []
+
+        var comps = URLComponents(string: "\(apiBase)/manga")!
+        comps.queryItems = Self.buildFeedQueryItems(
+            query: query,
+            tagUUIDByName: tagMap,
+            authorUUIDs: authorIds
+        )
         guard let url = comps.url else { throw SourceRuntimeError.invalidURL(apiBase) }
 
         let data = try await SourceHTTP.asyncData(url: url, sourceName: sourceConfig.name)
@@ -724,9 +942,17 @@ public struct MangaDexSourceProvider: MangaSourceProvider, Sendable {
             throw SourceRuntimeError.invalidResponse("Unexpected MangaDex response")
         }
 
+        let yearFrom = query.filters.yearFrom
+        let yearTo = query.filters.yearTo
+
         return list.compactMap { entry -> RemoteMangaSummary? in
             guard let id = entry["id"] as? String,
                   let attrs = entry["attributes"] as? [String: Any] else { return nil }
+
+            if yearFrom != nil || yearTo != nil, let entryYear = attrs["year"] as? Int {
+                if let yf = yearFrom, entryYear < yf { return nil }
+                if let yt = yearTo, entryYear > yt { return nil }
+            }
 
             let titleMap = attrs["title"] as? [String: String] ?? [:]
             let altTitles = (attrs["altTitles"] as? [[String: String]]) ?? []

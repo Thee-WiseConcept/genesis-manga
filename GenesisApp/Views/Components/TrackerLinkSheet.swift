@@ -112,6 +112,7 @@ public struct TrackerLinkSheet: View {
                     }
                 }
             }
+            .genesisThemedList(palette: p)
             .navigationTitle("Tracker Link")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

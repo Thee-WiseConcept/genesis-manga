@@ -75,6 +75,7 @@ public struct RootTabView: View {
         }
         .animation(.spring(duration: 0.28), value: store.detailManga?.id)
         .animation(.easeInOut(duration: 0.2), value: store.toastMessage)
+        .tint(p.action)
         .preferredColorScheme(p.colorScheme)
         .fullScreenCover(item: $bindableStore.readerManga) { manga in
             ReaderView(manga: manga)

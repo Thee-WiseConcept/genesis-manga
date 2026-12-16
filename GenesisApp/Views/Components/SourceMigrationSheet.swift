@@ -132,6 +132,7 @@ public struct SourceMigrationSheet: View {
                     }
                 }
             }
+            .genesisThemedList(palette: p)
             .navigationTitle("Migrate Source")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

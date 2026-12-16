@@ -162,6 +162,7 @@ public struct CoverPickerSheet: View {
                     Text("Available Source & Volume Covers (\(availableCovers.count))")
                 }
             }
+            .genesisThemedList(palette: p)
             .navigationTitle("Cover Art")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

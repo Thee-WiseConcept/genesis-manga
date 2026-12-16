@@ -93,8 +93,19 @@ final class GenesisUITests: XCTestCase {
         app.buttons["Done"].firstMatch.tap()
 
         app.buttons["browse-search-tab"].tap()
-        XCTAssertTrue(app.buttons["search-filter-btn"].waitForExistence(timeout: 4))
+        let filterBtn = app.buttons["search-filter-btn"].firstMatch
+        XCTAssertTrue(filterBtn.waitForExistence(timeout: 4))
         XCTAssertTrue(app.descendants(matching: .any)["browse-source-picker"].firstMatch.waitForExistence(timeout: 4))
+
+        filterBtn.tap()
+        let applyFilterBtn = app.buttons["filter-apply-btn"].firstMatch
+        XCTAssertTrue(applyFilterBtn.waitForExistence(timeout: 4), "Themed SearchFilterSheet should show sticky Apply button")
+        let authorInput = app.textFields["filter-author-input"].firstMatch
+        if !authorInput.exists || !authorInput.isHittable {
+            app.swipeUp()
+        }
+        XCTAssertTrue(authorInput.waitForExistence(timeout: 4), "Themed SearchFilterSheet should include Author / Artist field")
+        applyFilterBtn.tap()
 
         let searchInput = app.textFields["browse-search-input"].firstMatch
         XCTAssertTrue(searchInput.waitForExistence(timeout: 4), "Browse search input should appear")

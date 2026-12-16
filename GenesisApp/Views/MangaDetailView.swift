@@ -641,6 +641,7 @@ public struct MangaDetailView: View {
                         }
                     }
                 }
+                .genesisThemedList(palette: p)
                 .navigationTitle("Chapters & Scanlation Team")
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {

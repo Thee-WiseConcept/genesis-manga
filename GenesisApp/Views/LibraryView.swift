@@ -436,8 +436,12 @@ public struct LibraryView: View {
                     }
                 }
                 .listStyle(.insetGrouped)
+                .genesisThemedList(palette: p)
             }
             .padding()
+            .background(p.canvas.ignoresSafeArea())
+            .tint(p.action)
+            .preferredColorScheme(p.colorScheme)
             .navigationTitle("Categories")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -476,6 +480,7 @@ public struct LibraryView: View {
                     }
                 }
             }
+            .genesisThemedList(palette: p)
             .navigationTitle("Sort Library")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
