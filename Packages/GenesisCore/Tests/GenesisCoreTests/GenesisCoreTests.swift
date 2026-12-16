@@ -504,7 +504,9 @@ struct GenesisCoreTests {
         try db.updateSourceInPlace(id: "src-weebcentral", version: "1.0.0", scriptBody: "// old script")
         let outdatedList = try db.fetchSources()
         let candidates = await engine.checkForUpdates(sources: outdatedList)
-        #expect(candidates.contains(where: { $0.sourceId == "src-weebcentral" && $0.latestVersion == "2.0.0" }))
+        let wcUpdate = candidates.first(where: { $0.sourceId == "src-weebcentral" })
+        #expect(wcUpdate != nil)
+        #expect(wcUpdate?.latestVersion == "2.0.0")
 
         let updatedCount = try engine.applyUpdates(candidates, into: db)
         #expect(updatedCount >= 1)
