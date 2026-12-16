@@ -17,8 +17,14 @@ public struct BrowseView: View {
     @State private var showCBZImporter = false
     @State private var showRepoSheet = false
     @State private var showManageReposSheet = false
+    @State private var showJSImporter = false
+    @State private var showJSEditor = false
     @State private var repoNameInput = ""
     @State private var repoURLInput = ""
+    @State private var jsSourceName = ""
+    @State private var jsSourceBaseUrl = ""
+    @State private var jsSourceScript = JavaScriptSourceProvider.starterTemplateJS
+    @State private var jsSourceNSFW = false
 
     public init() {}
 
@@ -103,6 +109,10 @@ public struct BrowseView: View {
                         TextField("Search \(selectedMainSourceName)...", text: $searchQuery)
                             .foregroundStyle(p.text)
                             .font(.subheadline)
+                            .submitLabel(.search)
+                            .onSubmit {
+                                triggerLiveFetchIfNeeded()
+                            }
                     }
                     .padding(.horizontal, 12)
                     .padding(.vertical, 9)
@@ -161,13 +171,44 @@ public struct BrowseView: View {
                         .padding(.bottom, 108)
                 } else {
                     LazyVStack(spacing: 10) {
-                        ForEach(filteredSearchResults) { item in
-                            searchResultRow(item, palette: p)
+                        if let activeSrc = activeLiveSource {
+                            liveSourceStatusBanner(activeSrc, palette: p)
+                        }
+
+                        if store.isLoadingLiveFeed && activeLiveSource != nil {
+                            ProgressView("Fetching from \(selectedMainSourceName)...")
+                                .padding(.vertical, 32)
+                        } else if let err = store.liveFeedError, activeLiveSource != nil {
+                            VStack(spacing: 10) {
+                                Text(err)
+                                    .font(.caption)
+                                    .foregroundStyle(p.textMuted)
+                                    .multilineTextAlignment(.center)
+                                Button("Retry") {
+                                    triggerLiveFetchIfNeeded()
+                                }
+                                .font(.caption.weight(.bold))
+                                .foregroundStyle(p.actionText)
+                            }
+                            .padding(.vertical, 24)
+                        } else {
+                            let items = activeLiveSource != nil ? store.liveSearchResults : filteredSearchResults
+                            ForEach(items) { item in
+                                searchResultRow(item, palette: p)
+                            }
                         }
                     }
                     .padding(.horizontal, 16)
                     .padding(.bottom, 165)
                 }
+            }
+        }
+        .onChange(of: selectedMainSourceName) { _, _ in
+            triggerLiveFetchIfNeeded()
+        }
+        .onChange(of: feedSort) { _, _ in
+            if activeLiveSource != nil {
+                triggerLiveFetchIfNeeded()
             }
         }
         .sheet(isPresented: $showFilterSheet) {
@@ -177,23 +218,44 @@ public struct BrowseView: View {
         .sheet(isPresented: $showRepoSheet) {
             NavigationStack {
                 Form {
-                    Section("Add Genesis JS / Suwayomi / OPDS URL") {
+                    Section("Add Repo Catalog (.json) or Source (.js / URL)") {
                         TextField("Source Name (e.g. Comick Mirror)", text: $repoNameInput)
                             .accessibilityIdentifier("repo-name-input")
-                        TextField("https://example.org/index.min.json", text: $repoURLInput)
+                        TextField("https://example.org/index.json", text: $repoURLInput)
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
                             .accessibilityIdentifier("repo-url-input")
                         Button("Verify & Add Repo") {
-                            store.addCustomSource(name: repoNameInput, url: repoURLInput)
+                            let name = repoNameInput
+                            let url = repoURLInput
                             repoNameInput = ""
                             repoURLInput = ""
                             showRepoSheet = false
+                            Task {
+                                await store.installRepoFromURL(url, fallbackName: name)
+                            }
                         }
                         .accessibilityIdentifier("repo-save-btn")
                     }
+
+                    Section("Build or Import Your Own Source (.js)") {
+                        Button {
+                            showJSImporter = true
+                        } label: {
+                            Label("Import .js Plugin File", systemImage: "doc.badge.gearshape")
+                        }
+                        .accessibilityIdentifier("repo-import-js-btn")
+
+                        Button {
+                            showJSEditor = true
+                        } label: {
+                            Label("Write / Paste Custom JS Source", systemImage: "chevron.left.forwardslash.chevron.right")
+                        }
+                        .accessibilityIdentifier("repo-write-js-btn")
+                    }
+
                     Section {
-                        Text("Genesis ships with zero bundled repositories. Connect your own local Komga/Suwayomi server, OPDS catalog, or JS repo URL.")
+                        Text("Genesis supports any site via a lightweight JavaScript source plugin (.js), repo index (.json), MangaDex v5 API, or OPDS catalog.")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
@@ -202,6 +264,19 @@ public struct BrowseView: View {
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) { Button("Close") { showRepoSheet = false } }
+                }
+                .fileImporter(
+                    isPresented: $showJSImporter,
+                    allowedContentTypes: [.item, .data, .sourceCode, .plainText],
+                    allowsMultipleSelection: false
+                ) { result in
+                    if case .success(let urls) = result, let url = urls.first {
+                        store.importJSSourceFile(from: url)
+                        showRepoSheet = false
+                    }
+                }
+                .sheet(isPresented: $showJSEditor) {
+                    customJSEditorSheet(palette: p)
                 }
             }
         }
@@ -419,6 +494,9 @@ public struct BrowseView: View {
                         badge(mainSrc.language, bg: p.surface2, fg: p.textMuted)
                         badge(mainSrc.version, bg: p.surface2, fg: p.textMuted)
                         badge(mainSrc.runtime, bg: p.surface2, fg: p.textMuted)
+                        if store.sourceEngine.canFetchLive(source: mainSrc) {
+                            badge("LIVE", bg: Color.green.opacity(0.18), fg: .green)
+                        }
                     }
                 }
                 .padding(13)
@@ -532,11 +610,15 @@ public struct BrowseView: View {
                     .lineLimit(1)
             }
             .contentShape(Rectangle())
-            .onTapGesture { store.detailManga = item }
+            .onTapGesture { store.openRemoteManga(item) }
 
             Spacer()
 
             Button {
+                if !store.allManga.contains(where: { $0.id == item.id }) {
+                    try? store.db.upsertManga(item)
+                    store.loadAll()
+                }
                 store.openReader(for: item)
             } label: {
                 Image(systemName: "play.fill")
@@ -548,7 +630,16 @@ public struct BrowseView: View {
             .buttonStyle(.plain)
 
             Button {
-                store.toggleInLibrary(item)
+                if store.allManga.contains(where: { $0.id == item.id }) {
+                    store.toggleInLibrary(item)
+                } else {
+                    var toSave = item
+                    toSave.inLibrary = true
+                    try? store.db.upsertManga(toSave)
+                    store.loadAll()
+                    Haptics.lightTap()
+                    store.showToast("Added \"\(item.title)\" to Library")
+                }
             } label: {
                 Image(systemName: item.inLibrary ? "checkmark" : "plus")
                     .font(.subheadline.weight(.bold))
@@ -608,6 +699,91 @@ public struct BrowseView: View {
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Apply") { showFilterSheet = false }
+                }
+            }
+        }
+    }
+
+    // MARK: - Live Source Helpers & Custom JS Editor
+
+    private var activeLiveSource: SourceConfigRecord? {
+        guard selectedMainSourceName != "All Sources",
+              let src = store.sources.first(where: { $0.name == selectedMainSourceName && $0.isInstalled }),
+              store.sourceEngine.canFetchLive(source: src)
+        else { return nil }
+        return src
+    }
+
+    private func triggerLiveFetchIfNeeded() {
+        guard let src = activeLiveSource else { return }
+        let sort: SourceFeedSort = feedSort == "latest" ? .latest : .popular
+        Task {
+            await store.fetchLiveFeed(
+                source: src,
+                query: searchQuery,
+                sort: sort,
+                status: filterStatus,
+                genre: filterGenre
+            )
+        }
+    }
+
+    private func liveSourceStatusBanner(_ src: SourceConfigRecord, palette p: GenesisPalette) -> some View {
+        HStack(spacing: 8) {
+            Circle().fill(Color.green).frame(width: 7, height: 7)
+            Text("Live: \(src.name) (\(src.runtime))")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(p.text)
+            Spacer()
+            Button {
+                triggerLiveFetchIfNeeded()
+            } label: {
+                Label("Refresh", systemImage: "arrow.clockwise")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(p.actionText)
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .background(p.surface2, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+    }
+
+    private func customJSEditorSheet(palette p: GenesisPalette) -> some View {
+        NavigationStack {
+            Form {
+                Section("Plugin Metadata (Optional if defined inside JS)") {
+                    TextField("Source Name (e.g. My Site)", text: $jsSourceName)
+                    TextField("https://example.org", text: $jsSourceBaseUrl)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                    Toggle("18+ / NSFW Source", isOn: $jsSourceNSFW)
+                }
+
+                Section("JavaScript Source Code") {
+                    TextEditor(text: $jsSourceScript)
+                        .font(.system(.caption, design: .monospaced))
+                        .frame(minHeight: 280)
+                }
+            }
+            .navigationTitle("Custom JS Source")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { showJSEditor = false }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Install") {
+                        store.createCustomJSSource(
+                            name: jsSourceName,
+                            baseUrl: jsSourceBaseUrl,
+                            scriptBody: jsSourceScript,
+                            isNSFW: jsSourceNSFW
+                        )
+                        jsSourceName = ""
+                        jsSourceBaseUrl = ""
+                        showJSEditor = false
+                        showRepoSheet = false
+                    }
                 }
             }
         }

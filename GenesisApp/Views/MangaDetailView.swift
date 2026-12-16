@@ -219,6 +219,21 @@ public struct MangaDetailView: View {
                     Spacer()
 
                     Button {
+                        Task { await store.refreshChapters(for: manga) }
+                    } label: {
+                        if store.isLoadingChapters {
+                            ProgressView()
+                                .frame(width: 34, height: 34)
+                                .background(p.surface2, in: Circle())
+                        } else {
+                            Image(systemName: "arrow.clockwise")
+                                .frame(width: 34, height: 34)
+                                .background(p.surface2, in: Circle())
+                                .foregroundStyle(p.text)
+                        }
+                    }
+
+                    Button {
                         sortDescending.toggle()
                         Haptics.selection()
                     } label: {
@@ -278,6 +293,11 @@ public struct MangaDetailView: View {
             .padding(.bottom, 108)
         }
         .background(p.canvas)
+        .task(id: manga.id) {
+            if store.isLiveManga(manga) && store.chapters(for: manga.id).isEmpty {
+                await store.refreshChapters(for: manga)
+            }
+        }
         .sheet(isPresented: $showCategorySheet) {
             CategoryAssignSheet(manga: manga)
                 .presentationDetents([.medium, .large])

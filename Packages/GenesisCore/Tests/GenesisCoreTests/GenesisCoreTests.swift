@@ -338,4 +338,120 @@ struct GenesisCoreTests {
         #expect(ReaderNavigationMode.tapOnly.allowsSwipe == false)
         #expect(ReaderNavigationMode.tapOnly.allowsTapZones == true)
     }
+
+    @Test("JavaScriptSourceProvider executes custom 5-method user script end-to-end")
+    func testJavaScriptSourceRuntimeEndToEnd() async throws {
+        let customJS = """
+        var source = {
+          name: "IronFox Scans",
+          baseUrl: "https://ironfox.test",
+          language: "EN",
+          version: "1.0.2",
+          isNSFW: false,
+
+          getPopular: function(page) {
+            var html = '<a href="/series/crimson-oath" title="Crimson &amp; Oath"><img src="https://ironfox.test/c1.jpg"></a>';
+            var m = genesis.matchAll(html, '<a href="([^"]+)" title="([^"]+)"><img src="([^"]+)"');
+            return m.map(function(hit) {
+              return { id: hit[1], url: hit[1], title: genesis.decodeHTML(hit[2]), coverUrl: hit[3], status: "Ongoing", genres: ["Action"] };
+            });
+          },
+          getLatest: function(page) {
+            return [{ id: "/series/latest-blade", url: "/series/latest-blade", title: genesis.stripTags("<b>Latest Blade</b>"), coverUrl: "" }];
+          },
+          search: function(query, page) {
+            return [{ id: "/series/q", url: "/series/q", title: "Found: " + query, coverUrl: "" }];
+          },
+          getChapters: function(mangaUrl, mangaId) {
+            return [{ id: "ch-2", url: "https://ironfox.test/ch/2", name: "Ch. 2", chapterNumber: 2.0, scanlator: "IronFox" }];
+          },
+          getPages: function(chapterUrl, chapterId) {
+            return [
+              { index: 1, imageUrl: "https://ironfox.test/p1.webp", headers: { "Referer": chapterUrl } },
+              { index: 2, imageUrl: "https://ironfox.test/p2.webp", headers: { "Referer": chapterUrl } }
+            ];
+          }
+        };
+        """
+
+        let db = try DatabaseManager.inMemory()
+        let engine = SourceEngine()
+        let saved = try engine.installJSPlugin(name: "", baseUrl: "", scriptBody: customJS, into: db)
+        #expect(saved.name == "IronFox Scans")
+        #expect(saved.baseUrl == "https://ironfox.test")
+        #expect(engine.canFetchLive(source: saved) == true)
+
+        let provider = try engine.provider(for: saved)
+        let popular = try await provider.fetchFeed(query: SourceSearchQuery(sort: .popular))
+        #expect(popular.count == 1)
+        #expect(popular[0].title == "Crimson & Oath")
+
+        let latest = try await provider.fetchFeed(query: SourceSearchQuery(sort: .latest))
+        #expect(latest[0].title == "Latest Blade")
+
+        let searched = try await provider.fetchFeed(query: SourceSearchQuery(query: "Oath"))
+        #expect(searched[0].title == "Found: Oath")
+
+        let chapters = try await provider.fetchChapters(mangaUrl: popular[0].url, mangaId: popular[0].id)
+        #expect(chapters.count == 1)
+        #expect(chapters[0].chapterNumber == 2.0)
+
+        let pages = try await provider.fetchPages(chapterUrl: chapters[0].url, chapterId: chapters[0].id)
+        #expect(pages.count == 2)
+        #expect(pages[0].headers["Referer"] == "https://ironfox.test/ch/2")
+    }
+
+    @Test("RepoIndexManifest decoding & mergeRemoteChapters preserves read/bookmark flags")
+    func testRepoIndexManifestAndJSSourcePersistence() throws {
+        let manifestJSON = """
+        {
+          "name": "Community Sources",
+          "sources": [
+            {
+              "id": "src-sample-js",
+              "name": "Sample JS",
+              "baseUrl": "https://sample.test",
+              "scriptUrl": "https://sample.test/source.js"
+            }
+          ]
+        }
+        """
+        let decoded = try JSONDecoder().decode(RepoIndexManifest.self, from: manifestJSON.data(using: .utf8)!)
+        #expect(decoded.name == "Community Sources")
+        #expect(decoded.sources.count == 1)
+        #expect(decoded.sources[0].runtime == "GenesisJS")
+
+        let db = try DatabaseManager.inMemory()
+        try db.seedDemoDataIfEmpty()
+
+        let existingCh = ChapterRecord(
+            id: "ch-preserve",
+            mangaId: "ashen-crown",
+            url: "/ch/48",
+            name: "Ch. 48",
+            chapterNumber: 48,
+            scanlator: "Alpha",
+            isRead: true,
+            isBookmarked: true,
+            lastPageRead: 19
+        )
+        try db.dbQueue.write { dbConn in
+            try existingCh.save(dbConn)
+        }
+
+        try db.mergeRemoteChapters(
+            mangaId: "ashen-crown",
+            remoteChapters: [
+                RemoteChapterSummary(id: "ch-preserve", url: "/ch/48", name: "Ch. 48 Updated", chapterNumber: 48, scanlator: "Alpha", pageCount: 28),
+                RemoteChapterSummary(id: "ch-new-55", url: "/ch/55", name: "Ch. 55", chapterNumber: 55, scanlator: "Alpha", pageCount: 22)
+            ]
+        )
+
+        let fetched = try db.fetchChapters(mangaId: "ashen-crown")
+        let preserved = fetched.first(where: { $0.id == "ch-preserve" })
+        #expect(preserved?.isRead == true)
+        #expect(preserved?.isBookmarked == true)
+        #expect(preserved?.lastPageRead == 19)
+        #expect(fetched.contains(where: { $0.id == "ch-new-55" }))
+    }
 }

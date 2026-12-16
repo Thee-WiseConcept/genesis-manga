@@ -103,6 +103,14 @@ public final class DatabaseManager: Sendable {
                 t.column("accentHex", .text).notNull().defaults(to: "#D93648")
             }
         }
+
+        migrator.registerMigration("v2_source_scripts") { db in
+            try db.alter(table: "source_config") { t in
+                t.add(column: "scriptUrl", .text).notNull().defaults(to: "")
+                t.add(column: "scriptBody", .text).notNull().defaults(to: "")
+            }
+            try db.execute(sql: "UPDATE source_config SET runtime = 'MANGADEX' WHERE id = 'src-mangadex'")
+        }
         try migrator.migrate(dbQueue)
     }
 
@@ -135,7 +143,7 @@ public final class DatabaseManager: Sendable {
             for cat in categories { try cat.insert(db) }
 
             let sources: [SourceConfigRecord] = [
-                SourceConfigRecord(id: "src-mangadex", name: "MangaDex", repoName: "Suwayomi · Keiyoushi", language: "EN", version: "V1.6.41", runtime: "SUWAYOMI", baseUrl: "https://mangadex.org", isNSFW: false, isMain: true, isInstalled: true, accentHex: "#E85D26"),
+                SourceConfigRecord(id: "src-mangadex", name: "MangaDex", repoName: "Official API v5", language: "EN", version: "V5", runtime: "MANGADEX", baseUrl: "https://mangadex.org", isNSFW: false, isMain: true, isInstalled: true, accentHex: "#E85D26"),
                 SourceConfigRecord(id: "src-harbor", name: "HarborScans", repoName: "Genesis JS", language: "EN", version: "V1.2.4", runtime: "JS RUNTIME", baseUrl: "https://harborscans.example", isNSFW: false, isMain: false, isInstalled: true, accentHex: "#0EA5E9"),
                 SourceConfigRecord(id: "src-bloom", name: "BloomPress", repoName: "Genesis JS", language: "EN, JP", version: "V1.1.0", runtime: "JS RUNTIME", baseUrl: "https://bloompress.example", isNSFW: false, isMain: false, isInstalled: true, accentHex: "#EC4899"),
                 SourceConfigRecord(id: "src-komga", name: "Komga Home NAS", repoName: "Self-Hosted", language: "LAN", version: "V1.14.0", runtime: "KOMGA API", baseUrl: "https://komga.local", isNSFW: false, isMain: false, isInstalled: true, accentHex: "#6366F1"),
@@ -534,7 +542,15 @@ public final class DatabaseManager: Sendable {
         }
     }
 
-    public func addSource(name: String, repoURL: String, runtime: String = "GenesisJS", language: String = "EN", isNSFW: Bool = false) throws -> SourceConfigRecord {
+    public func addSource(
+        name: String,
+        repoURL: String,
+        runtime: String = "GenesisJS",
+        language: String = "EN",
+        isNSFW: Bool = false,
+        scriptUrl: String = "",
+        scriptBody: String = ""
+    ) throws -> SourceConfigRecord {
         let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
         let trimmedURL = repoURL.trimmingCharacters(in: .whitespacesAndNewlines)
         let id = "src-custom-\(UUID().uuidString.prefix(8).lowercased())"
@@ -550,12 +566,54 @@ public final class DatabaseManager: Sendable {
             isNSFW: isNSFW,
             isMain: false,
             isInstalled: true,
-            accentHex: "#FF3B5C"
+            accentHex: "#FF3B5C",
+            scriptUrl: scriptUrl,
+            scriptBody: scriptBody
         )
         try dbQueue.write { db in
             try rec.save(db)
         }
         return rec
+    }
+
+    public func upsertSource(_ source: SourceConfigRecord) throws {
+        try dbQueue.write { db in
+            try source.save(db)
+        }
+    }
+
+    public func mergeRemoteChapters(mangaId: String, remoteChapters: [RemoteChapterSummary]) throws {
+        try dbQueue.write { db in
+            let existing = try ChapterRecord.filter(Column("mangaId") == mangaId).fetchAll(db)
+            let byNumber = Dictionary(grouping: existing, by: { $0.chapterNumber }).compactMapValues(\.first)
+            let byId = Dictionary(uniqueKeysWithValues: existing.map { ($0.id, $0) })
+
+            for (idx, remote) in remoteChapters.enumerated() {
+                let prev = byId[remote.id] ?? byNumber[remote.chapterNumber]
+                let record = ChapterRecord(
+                    id: prev?.id ?? remote.id,
+                    mangaId: mangaId,
+                    url: remote.url,
+                    name: remote.name,
+                    chapterNumber: remote.chapterNumber,
+                    scanlator: remote.scanlator,
+                    uploadedAt: remote.uploadedAt,
+                    sourceOrder: idx,
+                    isRead: prev?.isRead ?? false,
+                    isBookmarked: prev?.isBookmarked ?? false,
+                    lastPageRead: prev?.lastPageRead ?? 1,
+                    lastReadAt: prev?.lastReadAt,
+                    pageCount: max(1, remote.pageCount)
+                )
+                try record.save(db)
+            }
+
+            if var manga = try MangaRecord.fetchOne(db, key: mangaId) {
+                let count = try ChapterRecord.filter(Column("mangaId") == mangaId).fetchCount(db)
+                manga.totalChapters = max(manga.totalChapters, count)
+                try manga.update(db)
+            }
+        }
     }
 
     public func setSourceInstalled(id: String, installed: Bool) throws {

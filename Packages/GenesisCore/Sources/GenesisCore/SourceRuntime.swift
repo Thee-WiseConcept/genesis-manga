@@ -1,0 +1,795 @@
+import Foundation
+import JavaScriptCore
+
+public enum SourceRuntimeError: Error, LocalizedError, Sendable {
+    case unsupportedRuntime(String)
+    case invalidURL(String)
+    case networkFailure(String)
+    case scriptError(String)
+    case invalidResponse(String)
+
+    public var errorDescription: String? {
+        switch self {
+        case .unsupportedRuntime(let msg): msg
+        case .invalidURL(let url): "Invalid URL: \(url)"
+        case .networkFailure(let msg): "Network error: \(msg)"
+        case .scriptError(let msg): "Source script error: \(msg)"
+        case .invalidResponse(let msg): "Invalid source response: \(msg)"
+        }
+    }
+}
+
+public protocol MangaSourceProvider: Sendable {
+    var sourceConfig: SourceConfigRecord { get }
+    func fetchFeed(query: SourceSearchQuery) async throws -> [RemoteMangaSummary]
+    func fetchChapters(mangaUrl: String, mangaId: String) async throws -> [RemoteChapterSummary]
+    func fetchPages(chapterUrl: String, chapterId: String) async throws -> [RemotePage]
+}
+
+// MARK: - HTTP Helper for Sync JS Bridge & Async Swift Providers
+
+private final class SyncHTTPBox: @unchecked Sendable {
+    var text: String = ""
+    var errorMessage: String?
+}
+
+private enum SourceHTTP {
+    static let mobileUserAgent = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1 Genesis/0.2"
+
+    static func syncRequest(urlString: String, method: String, body: String?, headers: [String: String]?) -> String {
+        guard let url = URL(string: urlString) else { return "" }
+        var req = URLRequest(url: url, timeoutInterval: 15)
+        req.httpMethod = method
+        req.setValue(mobileUserAgent, forHTTPHeaderField: "User-Agent")
+        if let headers {
+            for (k, v) in headers {
+                req.setValue(v, forHTTPHeaderField: k)
+            }
+        }
+        if let body, !body.isEmpty {
+            req.httpBody = body.data(using: .utf8)
+        }
+
+        let box = SyncHTTPBox()
+        let sem = DispatchSemaphore(value: 0)
+        URLSession.shared.dataTask(with: req) { data, _, error in
+            if let error {
+                box.errorMessage = error.localizedDescription
+            } else if let data {
+                box.text = String(data: data, encoding: .utf8)
+                    ?? String(decoding: data, as: UTF8.self)
+            }
+            sem.signal()
+        }.resume()
+        _ = sem.wait(timeout: .now() + 16)
+        return box.text
+    }
+
+    static func asyncData(url: URL, headers: [String: String] = [:]) async throws -> Data {
+        var req = URLRequest(url: url, timeoutInterval: 20)
+        req.setValue("Genesis-iOS/0.2.0", forHTTPHeaderField: "User-Agent")
+        for (k, v) in headers {
+            req.setValue(v, forHTTPHeaderField: k)
+        }
+        let (data, resp) = try await URLSession.shared.data(for: req)
+        if let http = resp as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+            throw SourceRuntimeError.networkFailure("HTTP \(http.statusCode) from \(url.host ?? url.absoluteString)")
+        }
+        return data
+    }
+}
+
+// MARK: - JavaScriptCore User Source Runtime
+
+public struct JavaScriptSourceProvider: MangaSourceProvider, Sendable {
+    public let sourceConfig: SourceConfigRecord
+
+    public init(sourceConfig: SourceConfigRecord) {
+        self.sourceConfig = sourceConfig
+    }
+
+    public static let starterTemplateJS = """
+    // Genesis JS Source Template (works with ANY HTML page or JSON API)
+    var source = {
+      name: "My Custom Site",
+      baseUrl: "https://example.org",
+      language: "EN",
+      version: "1.0.0",
+      isNSFW: false,
+
+      getPopular: function(page) {
+        // Return an array of { id, title, url, coverUrl, author, status, genres, isNSFW }
+        return this.search("", page);
+      },
+
+      getLatest: function(page) {
+        return this.search("", page);
+      },
+
+      search: function(query, page) {
+        var url = this.baseUrl + "/search?q=" + genesis.encodeURIComponent(query || "") + "&page=" + (page || 1);
+        var html = genesis.httpGet(url, { "Referer": this.baseUrl + "/" });
+        // Example regex capture: <a href="(url)" title="(title)"><img src="(cover)"
+        var matches = genesis.matchAll(html, "<a[^>]*href=\\"([^\\"]+)\\"[^>]*title=\\"([^\\"]+)\\"[^>]*>.*?<img[^>]*src=\\"([^\\"]+)\\"");
+        return matches.map(function(m) {
+          return {
+            id: m[1],
+            title: genesis.decodeHTML(m[2]),
+            url: m[1].indexOf("http") === 0 ? m[1] : (source.baseUrl + m[1]),
+            coverUrl: m[3],
+            status: "Ongoing",
+            genres: []
+          };
+        });
+      },
+
+      getChapters: function(mangaUrl, mangaId) {
+        var html = genesis.httpGet(mangaUrl, { "Referer": this.baseUrl + "/" });
+        var matches = genesis.matchAll(html, "<a[^>]*class=\\"chapter[^\\"]*\\"[^>]*href=\\"([^\\"]+)\\"[^>]*>(.*?)</a>");
+        return matches.map(function(m, idx) {
+          var label = genesis.stripTags(m[2]);
+          var numMatch = label.match(/([0-9]+(?:\\.[0-9]+)?)/);
+          return {
+            id: m[1],
+            url: m[1].indexOf("http") === 0 ? m[1] : (source.baseUrl + m[1]),
+            name: label || ("Chapter " + (idx + 1)),
+            chapterNumber: numMatch ? parseFloat(numMatch[1]) : (idx + 1),
+            scanlator: source.name
+          };
+        });
+      },
+
+      getPages: function(chapterUrl, chapterId) {
+        var html = genesis.httpGet(chapterUrl, { "Referer": this.baseUrl + "/" });
+        var matches = genesis.matchAll(html, "<img[^>]*class=\\"page[^\\"]*\\"[^>]*src=\\"([^\\"]+)\\"");
+        return matches.map(function(m, idx) {
+          return {
+            index: idx + 1,
+            imageUrl: m[1],
+            headers: { "Referer": chapterUrl }
+          };
+        });
+      }
+    };
+    """
+
+    public static func inspectMetadata(scriptBody: String) -> (name: String?, baseUrl: String?, language: String?, version: String?, isNSFW: Bool?, accentHex: String?) {
+        guard let ctx = JSContext() else { return (nil, nil, nil, nil, nil, nil) }
+        registerBridge(in: ctx)
+        ctx.evaluateScript(scriptBody)
+        guard let src = ctx.objectForKeyedSubscript("source"), !src.isUndefined else {
+            return (nil, nil, nil, nil, nil, nil)
+        }
+        let name = src.objectForKeyedSubscript("name")?.toString()
+        let baseUrl = src.objectForKeyedSubscript("baseUrl")?.toString()
+        let lang = src.objectForKeyedSubscript("language")?.toString()
+        let ver = src.objectForKeyedSubscript("version")?.toString()
+        let nsfwVal = src.objectForKeyedSubscript("isNSFW")
+        let nsfw = (nsfwVal != nil && !nsfwVal!.isUndefined) ? nsfwVal!.toBool() : nil
+        let accent = src.objectForKeyedSubscript("accentHex")?.toString()
+        return (
+            name == "undefined" ? nil : name,
+            baseUrl == "undefined" ? nil : baseUrl,
+            lang == "undefined" ? nil : lang,
+            ver == "undefined" ? nil : ver,
+            nsfw,
+            accent == "undefined" ? nil : accent
+        )
+    }
+
+    public func fetchFeed(query: SourceSearchQuery) async throws -> [RemoteMangaSummary] {
+        let script = sourceConfig.scriptBody
+        let cfg = sourceConfig
+        return try await Task.detached(priority: .userInitiated) {
+            let ctx = try Self.makeContext(scriptBody: script)
+            guard let sourceObj = ctx.objectForKeyedSubscript("source"), !sourceObj.isUndefined else {
+                throw SourceRuntimeError.scriptError("Script must define a top-level `var source = { ... }` object.")
+            }
+
+            let trimmed = query.query.trimmingCharacters(in: .whitespacesAndNewlines)
+            let resultValue: JSValue?
+            if !trimmed.isEmpty {
+                resultValue = try Self.callMethod("search", on: sourceObj, args: [trimmed, query.page], in: ctx)
+            } else if query.sort == .latest, let fn = sourceObj.objectForKeyedSubscript("getLatest"), !fn.isUndefined {
+                resultValue = try Self.callMethod("getLatest", on: sourceObj, args: [query.page], in: ctx)
+            } else {
+                resultValue = try Self.callMethod("getPopular", on: sourceObj, args: [query.page], in: ctx)
+            }
+
+            guard let rawArray = resultValue?.toObject() as? [[String: Any]] else {
+                return []
+            }
+
+            return rawArray.compactMap { item -> RemoteMangaSummary? in
+                guard let title = (item["title"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                      !title.isEmpty else { return nil }
+                let rawURL = (item["url"] as? String) ?? ""
+                let rawID = (item["id"] as? String) ?? (rawURL.isEmpty ? title : rawURL)
+                let genres = (item["genres"] as? [String]) ?? []
+                let themes = (item["themes"] as? [String]) ?? []
+                let isNSFW = (item["isNSFW"] as? Bool) ?? cfg.isNSFW
+                if !query.includeNSFW && isNSFW { return nil }
+
+                return RemoteMangaSummary(
+                    id: rawID,
+                    sourceId: cfg.id,
+                    sourceName: cfg.name,
+                    url: rawURL.isEmpty ? rawID : rawURL,
+                    siteUrl: (item["siteUrl"] as? String) ?? (rawURL.hasPrefix("http") ? rawURL : cfg.baseUrl),
+                    title: title,
+                    author: (item["author"] as? String) ?? "Unknown",
+                    synopsis: (item["synopsis"] as? String) ?? "",
+                    genres: genres,
+                    themes: themes,
+                    status: (item["status"] as? String) ?? "Ongoing",
+                    coverUrl: (item["coverUrl"] as? String) ?? "",
+                    isNSFW: isNSFW,
+                    referer: item["referer"] as? String
+                )
+            }
+        }.value
+    }
+
+    public func fetchChapters(mangaUrl: String, mangaId: String) async throws -> [RemoteChapterSummary] {
+        let script = sourceConfig.scriptBody
+        let cfg = sourceConfig
+        return try await Task.detached(priority: .userInitiated) {
+            let ctx = try Self.makeContext(scriptBody: script)
+            guard let sourceObj = ctx.objectForKeyedSubscript("source"), !sourceObj.isUndefined else {
+                throw SourceRuntimeError.scriptError("Missing `source` object.")
+            }
+
+            let result = try Self.callMethod("getChapters", on: sourceObj, args: [mangaUrl, mangaId], in: ctx)
+            guard let rawArray = result?.toObject() as? [[String: Any]] else {
+                return []
+            }
+
+            return rawArray.enumerated().map { idx, item in
+                let name = (item["name"] as? String) ?? (item["title"] as? String) ?? "Chapter \(idx + 1)"
+                let url = (item["url"] as? String) ?? ""
+                let id = (item["id"] as? String) ?? (url.isEmpty ? "\(mangaId)-ch-\(idx + 1)" : url)
+                let num: Double
+                if let d = item["chapterNumber"] as? Double {
+                    num = d
+                } else if let n = item["chapterNumber"] as? NSNumber {
+                    num = n.doubleValue
+                } else {
+                    num = Double(rawArray.count - idx)
+                }
+
+                return RemoteChapterSummary(
+                    id: id,
+                    url: url,
+                    name: name,
+                    chapterNumber: num,
+                    scanlator: (item["scanlator"] as? String) ?? cfg.name,
+                    uploadedAt: Date(),
+                    pageCount: (item["pageCount"] as? Int) ?? 24
+                )
+            }
+        }.value
+    }
+
+    public func fetchPages(chapterUrl: String, chapterId: String) async throws -> [RemotePage] {
+        let script = sourceConfig.scriptBody
+        let cfg = sourceConfig
+        return try await Task.detached(priority: .userInitiated) {
+            let ctx = try Self.makeContext(scriptBody: script)
+            guard let sourceObj = ctx.objectForKeyedSubscript("source"), !sourceObj.isUndefined else {
+                throw SourceRuntimeError.scriptError("Missing `source` object.")
+            }
+
+            let result = try Self.callMethod("getPages", on: sourceObj, args: [chapterUrl, chapterId], in: ctx)
+            if let urls = result?.toObject() as? [String] {
+                let ref = chapterUrl.hasPrefix("http") ? chapterUrl : cfg.baseUrl
+                return urls.enumerated().map { idx, u in
+                    RemotePage(index: idx + 1, imageUrl: u, headers: ref.isEmpty ? [:] : ["Referer": ref])
+                }
+            }
+
+            guard let rawArray = result?.toObject() as? [[String: Any]] else {
+                return []
+            }
+
+            return rawArray.enumerated().compactMap { idx, item in
+                guard let imageUrl = (item["imageUrl"] as? String) ?? (item["url"] as? String),
+                      !imageUrl.isEmpty else { return nil }
+                let headers = (item["headers"] as? [String: String]) ?? (cfg.baseUrl.isEmpty ? [:] : ["Referer": cfg.baseUrl])
+                let pageIdx = (item["index"] as? Int) ?? (idx + 1)
+                return RemotePage(index: pageIdx, imageUrl: imageUrl, headers: headers)
+            }
+        }.value
+    }
+
+    // MARK: - Bridge Setup
+
+    private static func makeContext(scriptBody: String) throws -> JSContext {
+        guard !scriptBody.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw SourceRuntimeError.scriptError("This source does not have a JS script attached yet.")
+        }
+        guard let ctx = JSContext() else {
+            throw SourceRuntimeError.scriptError("Unable to initialize JavaScriptCore runtime.")
+        }
+        var capturedError: String?
+        ctx.exceptionHandler = { _, exception in
+            capturedError = exception?.toString() ?? "Unknown JavaScript error"
+        }
+        registerBridge(in: ctx)
+        ctx.evaluateScript(scriptBody)
+        if let capturedError {
+            throw SourceRuntimeError.scriptError(capturedError)
+        }
+        return ctx
+    }
+
+    private static func callMethod(_ name: String, on object: JSValue, args: [Any], in ctx: JSContext) throws -> JSValue? {
+        var capturedError: String?
+        ctx.exceptionHandler = { _, exception in
+            capturedError = exception?.toString() ?? "JavaScript execution error"
+        }
+        let val = object.invokeMethod(name, withArguments: args)
+        if let capturedError {
+            throw SourceRuntimeError.scriptError(capturedError)
+        }
+        return val
+    }
+
+    private static func registerBridge(in ctx: JSContext) {
+        let bridge = JSValue(newObjectIn: ctx)
+
+        let httpGet: @convention(block) (String, [String: String]?) -> String = { url, headers in
+            SourceHTTP.syncRequest(urlString: url, method: "GET", body: nil, headers: headers)
+        }
+        let httpPost: @convention(block) (String, String, [String: String]?) -> String = { url, body, headers in
+            SourceHTTP.syncRequest(urlString: url, method: "POST", body: body, headers: headers)
+        }
+        let matchAll: @convention(block) (String, String) -> [[String]] = { text, pattern in
+            guard let regex = try? NSRegularExpression(pattern: pattern, options: [.dotMatchesLineSeparators]) else {
+                return []
+            }
+            let nsText = text as NSString
+            let matches = regex.matches(in: text, range: NSRange(location: 0, length: nsText.length))
+            return matches.map { match in
+                (0..<match.numberOfRanges).map { idx in
+                    let r = match.range(at: idx)
+                    return r.location == NSNotFound ? "" : nsText.substring(with: r)
+                }
+            }
+        }
+        let stripTags: @convention(block) (String) -> String = { html in
+            var s = html.replacingOccurrences(of: "<script[\\s\\S]*?</script>", with: " ", options: .regularExpression)
+            s = s.replacingOccurrences(of: "<style[\\s\\S]*?</style>", with: " ", options: .regularExpression)
+            s = s.replacingOccurrences(of: "<[^>]+>", with: " ", options: .regularExpression)
+            s = decodeEntities(s)
+            return s.replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        let decodeHTML: @convention(block) (String) -> String = { text in
+            decodeEntities(text)
+        }
+        let encodeComp: @convention(block) (String) -> String = { text in
+            text.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? text
+        }
+        let logBlock: @convention(block) (String) -> Void = { msg in
+            print("[GenesisJS] \(msg)")
+        }
+
+        bridge?.setObject(httpGet, forKeyedSubscript: "httpGet" as NSString)
+        bridge?.setObject(httpPost, forKeyedSubscript: "httpPost" as NSString)
+        bridge?.setObject(matchAll, forKeyedSubscript: "matchAll" as NSString)
+        bridge?.setObject(stripTags, forKeyedSubscript: "stripTags" as NSString)
+        bridge?.setObject(decodeHTML, forKeyedSubscript: "decodeHTML" as NSString)
+        bridge?.setObject(encodeComp, forKeyedSubscript: "encodeURIComponent" as NSString)
+        bridge?.setObject(logBlock, forKeyedSubscript: "log" as NSString)
+
+        ctx.setObject(bridge, forKeyedSubscript: "genesis" as NSString)
+    }
+
+    private static func decodeEntities(_ text: String) -> String {
+        text.replacingOccurrences(of: "&amp;", with: "&")
+            .replacingOccurrences(of: "&lt;", with: "<")
+            .replacingOccurrences(of: "&gt;", with: ">")
+            .replacingOccurrences(of: "&quot;", with: "\"")
+            .replacingOccurrences(of: "&#39;", with: "'")
+            .replacingOccurrences(of: "&apos;", with: "'")
+            .replacingOccurrences(of: "&nbsp;", with: " ")
+    }
+}
+
+// MARK: - Official MangaDex v5 REST API Provider
+
+public struct MangaDexSourceProvider: MangaSourceProvider, Sendable {
+    public let sourceConfig: SourceConfigRecord
+    private let apiBase = "https://api.mangadex.org"
+
+    public init(sourceConfig: SourceConfigRecord) {
+        self.sourceConfig = sourceConfig
+    }
+
+    public func fetchFeed(query: SourceSearchQuery) async throws -> [RemoteMangaSummary] {
+        var comps = URLComponents(string: "\(apiBase)/manga")!
+        var items: [URLQueryItem] = [
+            URLQueryItem(name: "limit", value: "25"),
+            URLQueryItem(name: "offset", value: "\((max(1, query.page) - 1) * 25)"),
+            URLQueryItem(name: "includes[]", value: "cover_art"),
+            URLQueryItem(name: "includes[]", value: "author"),
+            URLQueryItem(name: "hasAvailableChapters", value: "true")
+        ]
+
+        let trimmed = query.query.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty {
+            items.append(URLQueryItem(name: "title", value: trimmed))
+            items.append(URLQueryItem(name: "order[relevance]", value: "desc"))
+        } else if query.sort == .latest {
+            items.append(URLQueryItem(name: "order[latestUploadedChapter]", value: "desc"))
+        } else {
+            items.append(URLQueryItem(name: "order[followedCount]", value: "desc"))
+        }
+
+        items.append(URLQueryItem(name: "contentRating[]", value: "safe"))
+        items.append(URLQueryItem(name: "contentRating[]", value: "suggestive"))
+        if query.includeNSFW {
+            items.append(URLQueryItem(name: "contentRating[]", value: "erotica"))
+            items.append(URLQueryItem(name: "contentRating[]", value: "pornographic"))
+        }
+
+        if let st = query.status, st != "Any" {
+            items.append(URLQueryItem(name: "status[]", value: st.lowercased()))
+        }
+
+        comps.queryItems = items
+        guard let url = comps.url else { throw SourceRuntimeError.invalidURL(apiBase) }
+
+        let data = try await SourceHTTP.asyncData(url: url)
+        guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let list = root["data"] as? [[String: Any]] else {
+            throw SourceRuntimeError.invalidResponse("Unexpected MangaDex response")
+        }
+
+        return list.compactMap { entry -> RemoteMangaSummary? in
+            guard let id = entry["id"] as? String,
+                  let attrs = entry["attributes"] as? [String: Any] else { return nil }
+
+            let titleMap = attrs["title"] as? [String: String] ?? [:]
+            let altTitles = (attrs["altTitles"] as? [[String: String]]) ?? []
+            let title = titleMap["en"]
+                ?? titleMap.values.first
+                ?? altTitles.compactMap({ $0["en"] }).first
+                ?? "Untitled"
+
+            let descMap = attrs["description"] as? [String: String] ?? [:]
+            let synopsis = descMap["en"] ?? descMap.values.first ?? ""
+
+            let statusRaw = (attrs["status"] as? String) ?? "ongoing"
+            let rating = (attrs["contentRating"] as? String) ?? "safe"
+            let isNSFW = (rating == "erotica" || rating == "pornographic")
+
+            var genres: [String] = []
+            var themes: [String] = []
+            if let tags = attrs["tags"] as? [[String: Any]] {
+                for tag in tags {
+                    if let tAttrs = tag["attributes"] as? [String: Any],
+                       let nameMap = tAttrs["name"] as? [String: String],
+                       let label = nameMap["en"] ?? nameMap.values.first {
+                        let group = (tAttrs["group"] as? String) ?? "genre"
+                        if group == "theme" {
+                            themes.append(label)
+                        } else {
+                            genres.append(label)
+                        }
+                    }
+                }
+            }
+
+            let rels = (entry["relationships"] as? [[String: Any]]) ?? []
+            var author = "Unknown"
+            var coverFile = ""
+            for rel in rels {
+                let type = rel["type"] as? String
+                let rAttrs = rel["attributes"] as? [String: Any]
+                if type == "author", let name = rAttrs?["name"] as? String {
+                    author = name
+                } else if type == "cover_art", let fileName = rAttrs?["fileName"] as? String {
+                    coverFile = fileName
+                }
+            }
+            let coverUrl = coverFile.isEmpty ? "" : "https://uploads.mangadex.org/covers/\(id)/\(coverFile).256.jpg"
+
+            return RemoteMangaSummary(
+                id: id,
+                sourceId: sourceConfig.id,
+                sourceName: sourceConfig.name,
+                url: id,
+                siteUrl: "https://mangadex.org/title/\(id)",
+                title: title,
+                author: author,
+                synopsis: synopsis,
+                genres: genres,
+                themes: themes,
+                status: statusRaw.capitalized,
+                coverUrl: coverUrl,
+                isNSFW: isNSFW,
+                referer: "https://mangadex.org/"
+            )
+        }
+    }
+
+    public func fetchChapters(mangaUrl: String, mangaId: String) async throws -> [RemoteChapterSummary] {
+        let uuid = Self.extractUUID(mangaId: mangaId, mangaUrl: mangaUrl)
+        var comps = URLComponents(string: "\(apiBase)/manga/\(uuid)/feed")!
+        comps.queryItems = [
+            URLQueryItem(name: "limit", value: "100"),
+            URLQueryItem(name: "translatedLanguage[]", value: "en"),
+            URLQueryItem(name: "includes[]", value: "scanlation_group"),
+            URLQueryItem(name: "order[chapter]", value: "desc"),
+            URLQueryItem(name: "contentRating[]", value: "safe"),
+            URLQueryItem(name: "contentRating[]", value: "suggestive"),
+            URLQueryItem(name: "contentRating[]", value: "erotica"),
+            URLQueryItem(name: "contentRating[]", value: "pornographic")
+        ]
+        guard let url = comps.url else { throw SourceRuntimeError.invalidURL(apiBase) }
+
+        let data = try await SourceHTTP.asyncData(url: url)
+        guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let list = root["data"] as? [[String: Any]] else {
+            return []
+        }
+
+        let iso = ISO8601DateFormatter()
+        return list.compactMap { ch -> RemoteChapterSummary? in
+            guard let id = ch["id"] as? String,
+                  let attrs = ch["attributes"] as? [String: Any] else { return nil }
+            let chStr = (attrs["chapter"] as? String) ?? "1"
+            let num = Double(chStr) ?? 1
+            let titlePart = (attrs["title"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let name = titlePart.isEmpty ? "Ch. \(chStr)" : "Ch. \(chStr) — \(titlePart)"
+            let pages = (attrs["pages"] as? Int) ?? 0
+            if pages == 0 { return nil }
+
+            let rels = (ch["relationships"] as? [[String: Any]]) ?? []
+            let groupName = rels.first(where: { ($0["type"] as? String) == "scanlation_group" })
+                .flatMap { ($0["attributes"] as? [String: Any])?["name"] as? String }
+                ?? "MangaDex"
+            let published = (attrs["publishAt"] as? String).flatMap { iso.date(from: $0) } ?? Date()
+
+            return RemoteChapterSummary(
+                id: id,
+                url: id,
+                name: name,
+                chapterNumber: num,
+                scanlator: groupName,
+                uploadedAt: published,
+                pageCount: pages
+            )
+        }
+    }
+
+    public func fetchPages(chapterUrl: String, chapterId: String) async throws -> [RemotePage] {
+        let chUUID = Self.extractUUID(mangaId: chapterId, mangaUrl: chapterUrl)
+        guard let url = URL(string: "\(apiBase)/at-home/server/\(chUUID)") else {
+            throw SourceRuntimeError.invalidURL(chUUID)
+        }
+        let data = try await SourceHTTP.asyncData(url: url)
+        guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let baseUrl = root["baseUrl"] as? String,
+              let chapter = root["chapter"] as? [String: Any],
+              let hash = chapter["hash"] as? String else {
+            throw SourceRuntimeError.invalidResponse("Missing MangaDex @Home chapter data")
+        }
+
+        let files = (chapter["data"] as? [String]) ?? (chapter["dataSaver"] as? [String]) ?? []
+        let folder = (chapter["data"] as? [String]) != nil ? "data" : "data-saver"
+        return files.enumerated().map { idx, file in
+            RemotePage(
+                index: idx + 1,
+                imageUrl: "\(baseUrl)/\(folder)/\(hash)/\(file)",
+                headers: ["Referer": "https://mangadex.org/"]
+            )
+        }
+    }
+
+    private static func extractUUID(mangaId: String, mangaUrl: String) -> String {
+        let cleaned = mangaId.components(separatedBy: "::").last ?? mangaId
+        if cleaned.count >= 32 && cleaned.contains("-") {
+            return cleaned
+        }
+        return mangaUrl.split(separator: "/").last.map(String.init) ?? cleaned
+    }
+}
+
+// MARK: - OPDS Atom Feed Provider (Self-Hosted Komga / Kavita / Libraries)
+
+public struct OPDSSourceProvider: MangaSourceProvider, Sendable {
+    public let sourceConfig: SourceConfigRecord
+
+    public init(sourceConfig: SourceConfigRecord) {
+        self.sourceConfig = sourceConfig
+    }
+
+    public func fetchFeed(query: SourceSearchQuery) async throws -> [RemoteMangaSummary] {
+        guard let url = URL(string: sourceConfig.baseUrl) else {
+            throw SourceRuntimeError.invalidURL(sourceConfig.baseUrl)
+        }
+        let data = try await SourceHTTP.asyncData(url: url)
+        let xml = String(data: data, encoding: .utf8) ?? ""
+        let entries = matches(in: xml, pattern: "<entry>([\\s\\S]*?)</entry>")
+        let q = query.query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+
+        return entries.enumerated().compactMap { idx, entryBody -> RemoteMangaSummary? in
+            let block = entryBody.count > 1 ? entryBody[1] : ""
+            let title = firstTag("title", in: block) ?? "Catalog Item \(idx + 1)"
+            if !q.isEmpty && !title.lowercased().contains(q) { return nil }
+            let id = firstTag("id", in: block) ?? "\(sourceConfig.id)-\(idx)"
+            let summary = firstTag("summary", in: block) ?? ""
+            let href = firstAttribute("href", matching: "rel=[\"'][^\"']*acquisition|subsection", in: block)
+                ?? firstAttribute("href", matching: "<link", in: block)
+                ?? sourceConfig.baseUrl
+            let cover = firstAttribute("href", matching: "http://opds-spec.org/image", in: block) ?? ""
+
+            return RemoteMangaSummary(
+                id: id,
+                sourceId: sourceConfig.id,
+                sourceName: sourceConfig.name,
+                url: resolve(href, base: sourceConfig.baseUrl),
+                siteUrl: resolve(href, base: sourceConfig.baseUrl),
+                title: title,
+                author: firstTag("name", in: block) ?? "OPDS",
+                synopsis: summary,
+                coverUrl: cover.isEmpty ? "" : resolve(cover, base: sourceConfig.baseUrl)
+            )
+        }
+    }
+
+    public func fetchChapters(mangaUrl: String, mangaId: String) async throws -> [RemoteChapterSummary] {
+        []
+    }
+
+    public func fetchPages(chapterUrl: String, chapterId: String) async throws -> [RemotePage] {
+        []
+    }
+
+    private func matches(in text: String, pattern: String) -> [[String]] {
+        guard let regex = try? NSRegularExpression(pattern: pattern, options: []) else { return [] }
+        let ns = text as NSString
+        return regex.matches(in: text, range: NSRange(location: 0, length: ns.length)).map { m in
+            (0..<m.numberOfRanges).map { i in
+                let r = m.range(at: i)
+                return r.location == NSNotFound ? "" : ns.substring(with: r)
+            }
+        }
+    }
+
+    private func firstTag(_ tag: String, in xml: String) -> String? {
+        let hits = matches(in: xml, pattern: "<\(tag)[^>]*>([\\s\\S]*?)</\(tag)>")
+        return hits.first?[safe: 1]?.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private func firstAttribute(_ attr: String, matching hint: String, in xml: String) -> String? {
+        let links = matches(in: xml, pattern: "<link[^>]*>")
+        for link in links {
+            let raw = link[0]
+            if raw.contains(hint) {
+                let vals = matches(in: raw, pattern: "\(attr)=[\"']([^\"']+)[\"']")
+                if let hit = vals.first?[safe: 1] { return hit }
+            }
+        }
+        return nil
+    }
+
+    private func resolve(_ href: String, base: String) -> String {
+        if href.hasPrefix("http") { return href }
+        guard let baseURL = URL(string: base), let resolved = URL(string: href, relativeTo: baseURL) else {
+            return href
+        }
+        return resolved.absoluteString
+    }
+}
+
+private extension Array {
+    subscript(safe index: Int) -> Element? {
+        indices.contains(index) ? self[index] : nil
+    }
+}
+
+// MARK: - Unified Source Engine
+
+public struct SourceEngine: Sendable {
+    public init() {}
+
+    public func canFetchLive(source: SourceConfigRecord) -> Bool {
+        if !source.scriptBody.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return true
+        }
+        let rt = source.runtime.uppercased()
+        if rt == "MANGADEX" || source.baseUrl.lowercased().contains("mangadex.org") {
+            return true
+        }
+        if rt == "OPDS" && !source.baseUrl.contains(".example") {
+            return true
+        }
+        return false
+    }
+
+    public func provider(for source: SourceConfigRecord) throws -> any MangaSourceProvider {
+        if !source.scriptBody.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return JavaScriptSourceProvider(sourceConfig: source)
+        }
+        let rt = source.runtime.uppercased()
+        if rt == "MANGADEX" || source.baseUrl.lowercased().contains("mangadex.org") {
+            return MangaDexSourceProvider(sourceConfig: source)
+        }
+        if rt == "OPDS" {
+            return OPDSSourceProvider(sourceConfig: source)
+        }
+        throw SourceRuntimeError.unsupportedRuntime(
+            "\"\(source.name)\" needs a custom JavaScript plugin (.js) or repo index before it can stream live chapters."
+        )
+    }
+
+    public func fetchRepoIndex(from url: URL) async throws -> RepoIndexManifest {
+        let data = try await SourceHTTP.asyncData(url: url)
+        return try JSONDecoder().decode(RepoIndexManifest.self, from: data)
+    }
+
+    @discardableResult
+    public func installSourcesFromRepo(url: URL, into db: DatabaseManager) async throws -> [SourceConfigRecord] {
+        let manifest = try await fetchRepoIndex(from: url)
+        var installed: [SourceConfigRecord] = []
+
+        for entry in manifest.sources {
+            var script = ""
+            if !entry.scriptUrl.isEmpty,
+               let scriptURL = URL(string: entry.scriptUrl, relativeTo: url)?.absoluteURL {
+                if let scriptData = try? await SourceHTTP.asyncData(url: scriptURL) {
+                    script = String(data: scriptData, encoding: .utf8) ?? ""
+                }
+            }
+            let record = SourceConfigRecord(
+                id: entry.id,
+                name: entry.name,
+                repoName: manifest.name,
+                language: entry.language,
+                version: entry.version,
+                runtime: script.isEmpty ? entry.runtime : "GenesisJS",
+                baseUrl: entry.baseUrl,
+                isNSFW: entry.isNSFW,
+                isMain: false,
+                isInstalled: true,
+                accentHex: entry.accentHex,
+                scriptUrl: entry.scriptUrl,
+                scriptBody: script
+            )
+            try db.upsertSource(record)
+            installed.append(record)
+        }
+        return installed
+    }
+
+    @discardableResult
+    public func installJSPlugin(
+        name: String,
+        baseUrl: String,
+        scriptBody: String,
+        scriptUrl: String = "",
+        isNSFW: Bool = false,
+        into db: DatabaseManager
+    ) throws -> SourceConfigRecord {
+        let meta = JavaScriptSourceProvider.inspectMetadata(scriptBody: scriptBody)
+        let resolvedName = name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? (meta.name ?? "Custom JS Source")
+            : name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedBase = baseUrl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? (meta.baseUrl ?? "")
+            : baseUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        return try db.addSource(
+            name: resolvedName,
+            repoURL: resolvedBase,
+            runtime: "GenesisJS",
+            language: meta.language ?? "EN",
+            isNSFW: meta.isNSFW ?? isNSFW,
+            scriptUrl: scriptUrl,
+            scriptBody: scriptBody
+        )
+    }
+}

@@ -19,6 +19,7 @@ public final class AppStore {
     public let db: DatabaseManager
     public let importer = BackupImportService()
     public let archiveReader = LocalArchiveReader()
+    public let sourceEngine = SourceEngine()
 
     // Navigation & Sheets
     public var activeTab: RootTab = .home
@@ -94,6 +95,16 @@ public final class AppStore {
     public var isImportingBackup: Bool = false
     public var importErrorMessage: String?
     public var toastMessage: String?
+
+    // Live Source Feed & Chapter Loading
+    public var liveSearchResults: [MangaRecord] = []
+    public var isLoadingLiveFeed: Bool = false
+    public var liveFeedError: String?
+    public var isLoadingChapters: Bool = false
+
+    private static let demoMangaIds: Set<String> = [
+        "ashen-crown", "tidebound", "neon-ronin", "moonlit-cafe", "spring-letter"
+    ]
 
     public var palette: GenesisPalette { theme.palette }
 
@@ -353,6 +364,172 @@ public final class AppStore {
             showToast("Restored source")
         } catch {
             showToast("Could not restore source.")
+        }
+    }
+
+    // MARK: - Live Source Browsing & Custom JS Plugins
+
+    public func isLiveManga(_ manga: MangaRecord) -> Bool {
+        if let path = manga.localArchivePath, !path.isEmpty { return false }
+        if Self.demoMangaIds.contains(manga.id) { return false }
+        guard let src = sources.first(where: { $0.id == manga.sourceId }) else { return false }
+        return sourceEngine.canFetchLive(source: src)
+    }
+
+    public func fetchLiveFeed(
+        source: SourceConfigRecord,
+        query: String,
+        sort: SourceFeedSort,
+        status: String? = nil,
+        genre: String? = nil
+    ) async {
+        isLoadingLiveFeed = true
+        liveFeedError = nil
+        do {
+            let provider = try sourceEngine.provider(for: source)
+            let items = try await provider.fetchFeed(
+                query: SourceSearchQuery(
+                    query: query,
+                    page: 1,
+                    sort: sort,
+                    includeNSFW: nsfwMode != .hide,
+                    status: status,
+                    genre: genre
+                )
+            )
+            let byID = Dictionary(uniqueKeysWithValues: allManga.map { ($0.id, $0) })
+            liveSearchResults = items.map { summary in
+                let candidateID = "\(summary.sourceId)::\(summary.id)"
+                if let existing = byID[candidateID] {
+                    return existing
+                }
+                return summary.toMangaRecord(inLibrary: false)
+            }
+            isLoadingLiveFeed = false
+        } catch {
+            liveFeedError = error.localizedDescription
+            isLoadingLiveFeed = false
+        }
+    }
+
+    public func openRemoteManga(_ manga: MangaRecord) {
+        if !allManga.contains(where: { $0.id == manga.id }) {
+            try? db.upsertManga(manga)
+            loadAll()
+        }
+        detailManga = allManga.first(where: { $0.id == manga.id }) ?? manga
+    }
+
+    public func refreshChapters(for manga: MangaRecord) async {
+        guard isLiveManga(manga),
+              let src = sources.first(where: { $0.id == manga.sourceId })
+        else { return }
+        isLoadingChapters = true
+        defer { isLoadingChapters = false }
+        do {
+            let provider = try sourceEngine.provider(for: src)
+            let remote = try await provider.fetchChapters(mangaUrl: manga.url, mangaId: manga.id)
+            if !remote.isEmpty {
+                try db.mergeRemoteChapters(mangaId: manga.id, remoteChapters: remote)
+                loadAll()
+            }
+        } catch {
+            showToast("Chapter sync failed: \(error.localizedDescription)")
+        }
+    }
+
+    public func fetchChapterPages(for manga: MangaRecord, chapterNumber: Double) async throws -> [RemotePage] {
+        guard let src = sources.first(where: { $0.id == manga.sourceId }) else {
+            throw SourceRuntimeError.unsupportedRuntime("Missing source configuration for \(manga.sourceName)")
+        }
+        let provider = try sourceEngine.provider(for: src)
+        let chList = chapters(for: manga.id)
+        let match = chList.first(where: { abs($0.chapterNumber - chapterNumber) < 0.001 }) ?? chList.first
+        let chURL = match?.url ?? manga.url
+        let chID = match?.id ?? "\(manga.id)-ch-\(Int(chapterNumber))"
+        return try await provider.fetchPages(chapterUrl: chURL, chapterId: chID)
+    }
+
+    public func installRepoFromURL(_ urlString: String, fallbackName: String) async {
+        let cleanURL = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanURL.isEmpty else {
+            showToast("Enter a repository or script URL.")
+            return
+        }
+
+        let lower = cleanURL.lowercased()
+        let host = URL(string: cleanURL)?.host?.lowercased() ?? ""
+        let isLocalPlaceholder = host.hasSuffix(".example") || host.hasSuffix(".test")
+
+        if !isLocalPlaceholder, let url = URL(string: cleanURL), lower.hasSuffix(".json") {
+            do {
+                let installed = try await sourceEngine.installSourcesFromRepo(url: url, into: db)
+                loadAll()
+                Haptics.success()
+                showToast("Installed \(installed.count) live source(s)")
+                return
+            } catch {
+                // Fall back to registering endpoint if JSON catalog wasn't reachable
+            }
+        } else if !isLocalPlaceholder, let url = URL(string: cleanURL), lower.hasSuffix(".js") {
+            do {
+                var req = URLRequest(url: url, timeoutInterval: 8)
+                req.setValue("Genesis-iOS/0.2.0", forHTTPHeaderField: "User-Agent")
+                let (data, _) = try await URLSession.shared.data(for: req)
+                if let script = String(data: data, encoding: .utf8), !script.isEmpty {
+                    let saved = try sourceEngine.installJSPlugin(
+                        name: fallbackName,
+                        baseUrl: "",
+                        scriptBody: script,
+                        scriptUrl: cleanURL,
+                        into: db
+                    )
+                    loadAll()
+                    Haptics.success()
+                    showToast("Installed JS source \"\(saved.name)\"")
+                    return
+                }
+            } catch {
+                // Fall through to metadata registration
+            }
+        }
+
+        addCustomSource(name: fallbackName, url: cleanURL)
+    }
+
+    public func importJSSourceFile(from url: URL) {
+        let secured = url.startAccessingSecurityScopedResource()
+        defer { if secured { url.stopAccessingSecurityScopedResource() } }
+        do {
+            let script = try String(contentsOf: url, encoding: .utf8)
+            let saved = try sourceEngine.installJSPlugin(
+                name: url.deletingPathExtension().lastPathComponent,
+                baseUrl: "",
+                scriptBody: script,
+                into: db
+            )
+            loadAll()
+            Haptics.success()
+            showToast("Installed JS plugin \"\(saved.name)\"")
+        } catch {
+            showToast("JS import failed: \(error.localizedDescription)")
+        }
+    }
+
+    public func createCustomJSSource(name: String, baseUrl: String, scriptBody: String, isNSFW: Bool = false) {
+        do {
+            let saved = try sourceEngine.installJSPlugin(
+                name: name,
+                baseUrl: baseUrl,
+                scriptBody: scriptBody,
+                isNSFW: isNSFW,
+                into: db
+            )
+            loadAll()
+            Haptics.success()
+            showToast("Saved JS source \"\(saved.name)\"")
+        } catch {
+            showToast("Could not save JS source: \(error.localizedDescription)")
         }
     }
 

@@ -356,6 +356,8 @@ public struct SourceConfigRecord: Codable, FetchableRecord, PersistableRecord, T
     public var isMain: Bool
     public var isInstalled: Bool
     public var accentHex: String
+    public var scriptUrl: String
+    public var scriptBody: String
 
     public init(
         id: String,
@@ -368,7 +370,9 @@ public struct SourceConfigRecord: Codable, FetchableRecord, PersistableRecord, T
         isNSFW: Bool = false,
         isMain: Bool = false,
         isInstalled: Bool = true,
-        accentHex: String = "#D93648"
+        accentHex: String = "#D93648",
+        scriptUrl: String = "",
+        scriptBody: String = ""
     ) {
         self.id = id
         self.name = name
@@ -381,5 +385,219 @@ public struct SourceConfigRecord: Codable, FetchableRecord, PersistableRecord, T
         self.isMain = isMain
         self.isInstalled = isInstalled
         self.accentHex = accentHex
+        self.scriptUrl = scriptUrl
+        self.scriptBody = scriptBody
+    }
+}
+
+// MARK: - Live Source Runtime DTOs
+
+public enum SourceFeedSort: String, CaseIterable, Codable, Sendable {
+    case popular
+    case latest
+}
+
+public struct SourceSearchQuery: Codable, Hashable, Sendable {
+    public var query: String
+    public var page: Int
+    public var sort: SourceFeedSort
+    public var includeNSFW: Bool
+    public var status: String?
+    public var genre: String?
+
+    public init(
+        query: String = "",
+        page: Int = 1,
+        sort: SourceFeedSort = .popular,
+        includeNSFW: Bool = false,
+        status: String? = nil,
+        genre: String? = nil
+    ) {
+        self.query = query
+        self.page = max(1, page)
+        self.sort = sort
+        self.includeNSFW = includeNSFW
+        self.status = status
+        self.genre = genre
+    }
+}
+
+public struct RemoteMangaSummary: Codable, Hashable, Sendable {
+    public var id: String
+    public var sourceId: String
+    public var sourceName: String
+    public var url: String
+    public var siteUrl: String
+    public var title: String
+    public var author: String
+    public var synopsis: String
+    public var genres: [String]
+    public var themes: [String]
+    public var status: String
+    public var coverUrl: String
+    public var isNSFW: Bool
+    public var referer: String?
+
+    public init(
+        id: String,
+        sourceId: String,
+        sourceName: String,
+        url: String,
+        siteUrl: String = "",
+        title: String,
+        author: String = "Unknown",
+        synopsis: String = "",
+        genres: [String] = [],
+        themes: [String] = [],
+        status: String = "Ongoing",
+        coverUrl: String = "",
+        isNSFW: Bool = false,
+        referer: String? = nil
+    ) {
+        self.id = id
+        self.sourceId = sourceId
+        self.sourceName = sourceName
+        self.url = url
+        self.siteUrl = siteUrl
+        self.title = title
+        self.author = author
+        self.synopsis = synopsis
+        self.genres = genres
+        self.themes = themes
+        self.status = status
+        self.coverUrl = coverUrl
+        self.isNSFW = isNSFW
+        self.referer = referer
+    }
+
+    public func toMangaRecord(inLibrary: Bool = false) -> MangaRecord {
+        MangaRecord(
+            id: "\(sourceId)::\(id)",
+            sourceId: sourceId,
+            sourceName: sourceName,
+            url: url,
+            siteUrl: siteUrl.isEmpty ? url : siteUrl,
+            title: title,
+            author: author,
+            synopsis: synopsis,
+            genresCSV: genres.joined(separator: ", "),
+            themesCSV: themes.joined(separator: ", "),
+            status: status,
+            coverUrl: coverUrl,
+            coverAssetKey: "",
+            isNSFW: isNSFW,
+            inLibrary: inLibrary,
+            dateAdded: Date(),
+            totalChapters: 0,
+            readChapters: 0,
+            currentChapterNumber: 1,
+            currentPage: 1,
+            totalPages: 24
+        )
+    }
+}
+
+public struct RemoteChapterSummary: Codable, Hashable, Sendable {
+    public var id: String
+    public var url: String
+    public var name: String
+    public var chapterNumber: Double
+    public var scanlator: String
+    public var uploadedAt: Date
+    public var pageCount: Int
+
+    public init(
+        id: String,
+        url: String,
+        name: String,
+        chapterNumber: Double,
+        scanlator: String = "Official",
+        uploadedAt: Date = Date(),
+        pageCount: Int = 24
+    ) {
+        self.id = id
+        self.url = url
+        self.name = name
+        self.chapterNumber = chapterNumber
+        self.scanlator = scanlator
+        self.uploadedAt = uploadedAt
+        self.pageCount = pageCount
+    }
+}
+
+public struct RemotePage: Codable, Hashable, Sendable {
+    public var index: Int
+    public var imageUrl: String
+    public var headers: [String: String]
+
+    public init(index: Int, imageUrl: String, headers: [String: String] = [:]) {
+        self.index = index
+        self.imageUrl = imageUrl
+        self.headers = headers
+    }
+}
+
+public struct RepoIndexEntry: Codable, Hashable, Sendable {
+    public var id: String
+    public var name: String
+    public var baseUrl: String
+    public var language: String
+    public var version: String
+    public var isNSFW: Bool
+    public var accentHex: String
+    public var scriptUrl: String
+    public var runtime: String
+
+    public init(
+        id: String,
+        name: String,
+        baseUrl: String,
+        language: String = "EN",
+        version: String = "1.0.0",
+        isNSFW: Bool = false,
+        accentHex: String = "#FF3B5C",
+        scriptUrl: String = "",
+        runtime: String = "GenesisJS"
+    ) {
+        self.id = id
+        self.name = name
+        self.baseUrl = baseUrl
+        self.language = language
+        self.version = version
+        self.isNSFW = isNSFW
+        self.accentHex = accentHex
+        self.scriptUrl = scriptUrl
+        self.runtime = runtime
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let rawName = try c.decodeIfPresent(String.self, forKey: .name) ?? "Custom Source"
+        self.id = try c.decodeIfPresent(String.self, forKey: .id)
+            ?? "src-\(rawName.lowercased().replacingOccurrences(of: " ", with: "-"))"
+        self.name = rawName
+        self.baseUrl = try c.decodeIfPresent(String.self, forKey: .baseUrl) ?? ""
+        self.language = try c.decodeIfPresent(String.self, forKey: .language) ?? "EN"
+        self.version = try c.decodeIfPresent(String.self, forKey: .version) ?? "1.0.0"
+        self.isNSFW = try c.decodeIfPresent(Bool.self, forKey: .isNSFW) ?? false
+        self.accentHex = try c.decodeIfPresent(String.self, forKey: .accentHex) ?? "#FF3B5C"
+        self.scriptUrl = try c.decodeIfPresent(String.self, forKey: .scriptUrl) ?? ""
+        self.runtime = try c.decodeIfPresent(String.self, forKey: .runtime) ?? "GenesisJS"
+    }
+}
+
+public struct RepoIndexManifest: Codable, Hashable, Sendable {
+    public var name: String
+    public var sources: [RepoIndexEntry]
+
+    public init(name: String = "Custom Repository", sources: [RepoIndexEntry] = []) {
+        self.name = name
+        self.sources = sources
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.name = try c.decodeIfPresent(String.self, forKey: .name) ?? "Custom Repository"
+        self.sources = try c.decodeIfPresent([RepoIndexEntry].self, forKey: .sources) ?? []
     }
 }

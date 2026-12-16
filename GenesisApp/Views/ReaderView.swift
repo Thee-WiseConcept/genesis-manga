@@ -16,6 +16,9 @@ public struct ReaderView: View {
     @State private var isBookmarked = false
     @State private var cbzImagePaths: [String] = []
     @State private var cachedPageImages: [Int: UIImage] = [:]
+    @State private var remotePages: [RemotePage] = []
+    @State private var isLoadingRemote = false
+    @State private var remoteError: String?
     @State private var safariItem: WebURLItem?
 
     public init(manga: MangaRecord) {
@@ -103,10 +106,19 @@ public struct ReaderView: View {
             }
         }
         .statusBarHidden(!hudVisible && !isDimmed)
-        .onAppear { loadCBZIfNeeded() }
+        .onAppear {
+            loadCBZIfNeeded()
+            Task { await loadRemoteChapterIfNeeded() }
+        }
+        .onChange(of: currentChapterNumber) { _, _ in
+            remotePages = []
+            cachedPageImages = [:]
+            Task { await loadRemoteChapterIfNeeded() }
+        }
         .onChange(of: currentPage) { _, newPage in
             Haptics.pageTurn()
             preloadCBZNeighbors(around: newPage)
+            preloadRemoteNeighbors(around: newPage)
             store.saveReaderProgress(mangaId: manga.id, chapterNumber: currentChapterNumber, page: newPage, totalPages: totalPages)
         }
         .sheet(item: $safariItem) { item in
@@ -217,6 +229,26 @@ public struct ReaderView: View {
                 .resizable()
                 .scaledToFit()
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else if isLoadingRemote || !remotePages.isEmpty || remoteError != nil {
+            VStack(spacing: 12) {
+                if let err = remoteError {
+                    Text(err)
+                        .font(.caption)
+                        .foregroundStyle(.white.opacity(0.8))
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal)
+                    Button("Retry") {
+                        Task { await loadRemoteChapterIfNeeded() }
+                    }
+                    .font(.caption.weight(.bold))
+                    .foregroundStyle(store.palette.actionText)
+                } else {
+                    ProgressView("Loading page \(pageNumber)...")
+                        .tint(.white)
+                        .foregroundStyle(.white.opacity(0.85))
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
             vectorMangaPageCanvas(pageNumber: pageNumber)
         }
@@ -743,6 +775,52 @@ public struct ReaderView: View {
         if let data = try? store.archiveReader.extractPageData(entryPath: entryPath, from: URL(fileURLWithPath: path)),
            let img = UIImage(data: data) {
             cachedPageImages[page] = img
+        }
+    }
+
+    private func loadRemoteChapterIfNeeded() async {
+        guard cbzImagePaths.isEmpty, store.isLiveManga(manga) else { return }
+        isLoadingRemote = true
+        remoteError = nil
+        do {
+            let pages = try await store.fetchChapterPages(for: manga, chapterNumber: currentChapterNumber)
+            remotePages = pages
+            if !pages.isEmpty {
+                totalPages = pages.count
+                if currentPage > totalPages { currentPage = 1 }
+                preloadRemoteNeighbors(around: currentPage)
+            }
+            isLoadingRemote = false
+        } catch {
+            remoteError = error.localizedDescription
+            isLoadingRemote = false
+        }
+    }
+
+    private func preloadRemoteNeighbors(around page: Int) {
+        guard !remotePages.isEmpty else { return }
+        for p in max(1, page - 1)...min(remotePages.count, page + 1) {
+            preloadRemotePage(number: p)
+        }
+    }
+
+    private func preloadRemotePage(number page: Int) {
+        guard cachedPageImages[page] == nil,
+              remotePages.indices.contains(page - 1)
+        else { return }
+        let remotePage = remotePages[page - 1]
+        guard let url = URL(string: remotePage.imageUrl) else { return }
+
+        Task {
+            var req = URLRequest(url: url, timeoutInterval: 20)
+            req.setValue("Genesis-iOS/0.2.0", forHTTPHeaderField: "User-Agent")
+            for (k, v) in remotePage.headers {
+                req.setValue(v, forHTTPHeaderField: k)
+            }
+            if let (data, _) = try? await URLSession.shared.data(for: req),
+               let img = UIImage(data: data) {
+                cachedPageImages[page] = img
+            }
         }
     }
 }
