@@ -58,6 +58,13 @@ final class GenesisUITests: XCTestCase {
         sourcesSeg.tap()
         XCTAssertTrue(app.buttons["sources-check-updates-btn"].firstMatch.waitForExistence(timeout: 4))
 
+        let webViewBtn = app.buttons["source-webview-btn-src-mangadex"].firstMatch
+        XCTAssertTrue(webViewBtn.waitForExistence(timeout: 4), "Source WebView button should exist")
+        webViewBtn.tap()
+        let webViewDoneBtn = app.buttons["webview-done-btn"].firstMatch
+        XCTAssertTrue(webViewDoneBtn.waitForExistence(timeout: 5), "Manual SourceWebViewSheet should present with Done button")
+        webViewDoneBtn.tap()
+
         app.buttons["sources-add-btn"].tap()
         let nameField = app.textFields["repo-name-input"]
         XCTAssertTrue(nameField.waitForExistence(timeout: 4))

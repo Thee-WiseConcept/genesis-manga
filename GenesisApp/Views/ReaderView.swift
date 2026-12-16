@@ -20,6 +20,7 @@ public struct ReaderView: View {
     @State private var isLoadingRemote = false
     @State private var remoteError: String?
     @State private var safariItem: WebURLItem?
+    @State private var webVerificationRequest: WebVerificationRequest?
     @State private var scrollDrivenByAppear = false
 
     public init(manga: MangaRecord) {
@@ -133,6 +134,9 @@ public struct ReaderView: View {
         .sheet(item: $safariItem) { item in
             SafariWebView(url: item.url)
                 .ignoresSafeArea()
+        }
+        .sheet(item: $webVerificationRequest) { req in
+            SourceWebViewSheet(request: req)
         }
     }
 
@@ -269,11 +273,31 @@ public struct ReaderView: View {
                             .foregroundStyle(.white.opacity(0.82))
                             .multilineTextAlignment(.center)
                             .padding(.horizontal, 24)
-                        Button("Retry") {
-                            Task { await loadRemoteChapterIfNeeded() }
+                        HStack(spacing: 16) {
+                            Button("Retry") {
+                                Task { await loadRemoteChapterIfNeeded() }
+                            }
+                            .font(.caption.weight(.bold))
+                            .foregroundStyle(store.palette.actionText)
+
+                            Button("Open in WebView") {
+                                let sourceBase = store.sources.first(where: { $0.id == manga.sourceId })?.baseUrl ?? ""
+                                let targetURL = URL(string: chapterURLString) ?? URL(string: sourceBase)
+                                if let targetURL {
+                                    webVerificationRequest = WebVerificationRequest(
+                                        url: targetURL,
+                                        sourceName: manga.sourceName,
+                                        isVerificationPrompt: true
+                                    ) {
+                                        cachedPageImages = [:]
+                                        remoteError = nil
+                                        Task { await loadRemoteChapterIfNeeded() }
+                                    }
+                                }
+                            }
+                            .font(.caption.weight(.bold))
+                            .foregroundStyle(.white)
                         }
-                        .font(.caption.weight(.bold))
-                        .foregroundStyle(store.palette.actionText)
                     }
                 } else {
                     ProgressView()
@@ -858,6 +882,15 @@ public struct ReaderView: View {
         } catch {
             remoteError = error.localizedDescription
             isLoadingRemote = false
+            if case SourceRuntimeError.interactiveVerificationRequired(let challengeURL, let sourceName) = error {
+                webVerificationRequest = WebVerificationRequest(
+                    url: challengeURL,
+                    sourceName: sourceName,
+                    isVerificationPrompt: true
+                ) {
+                    Task { await loadRemoteChapterIfNeeded() }
+                }
+            }
         }
     }
 
@@ -877,13 +910,36 @@ public struct ReaderView: View {
 
         Task {
             var req = URLRequest(url: url, timeoutInterval: 20)
-            req.setValue("Genesis-iOS/0.2.0", forHTTPHeaderField: "User-Agent")
+            SourceWebSession.shared.applySessionHeaders(to: &req)
             for (k, v) in remotePage.headers {
                 req.setValue(v, forHTTPHeaderField: k)
             }
-            if let (data, _) = try? await URLSession.shared.data(for: req),
-               let img = UIImage(data: data) {
-                cachedPageImages[page] = img
+            if let (data, resp) = try? await URLSession.shared.data(for: req) {
+                if let http = resp as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+                    let preview = String(data: data.prefix(8192), encoding: .utf8) ?? ""
+                    if SourceWebSession.isInteractiveChallenge(
+                        statusCode: http.statusCode,
+                        headers: http.allHeaderFields,
+                        bodyText: preview
+                    ) {
+                        remoteError = "Site verification required for \(manga.sourceName)."
+                        if webVerificationRequest == nil {
+                            webVerificationRequest = WebVerificationRequest(
+                                url: http.url ?? url,
+                                sourceName: manga.sourceName,
+                                isVerificationPrompt: true
+                            ) {
+                                cachedPageImages = [:]
+                                remoteError = nil
+                                preloadRemoteNeighbors(around: currentPage)
+                            }
+                        }
+                    }
+                    return
+                }
+                if let img = UIImage(data: data) {
+                    cachedPageImages[page] = img
+                }
             }
         }
     }

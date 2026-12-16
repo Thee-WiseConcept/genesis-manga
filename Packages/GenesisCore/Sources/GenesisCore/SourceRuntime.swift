@@ -7,6 +7,7 @@ public enum SourceRuntimeError: Error, LocalizedError, Sendable {
     case networkFailure(String)
     case scriptError(String)
     case invalidResponse(String)
+    case interactiveVerificationRequired(url: URL, sourceName: String)
 
     public var errorDescription: String? {
         switch self {
@@ -15,6 +16,8 @@ public enum SourceRuntimeError: Error, LocalizedError, Sendable {
         case .networkFailure(let msg): "Network error: \(msg)"
         case .scriptError(let msg): "Source script error: \(msg)"
         case .invalidResponse(let msg): "Invalid source response: \(msg)"
+        case .interactiveVerificationRequired(_, let sourceName):
+            "Site verification required for \(sourceName). Complete the check in WebView, then tap Done."
         }
     }
 }
@@ -26,21 +29,113 @@ public protocol MangaSourceProvider: Sendable {
     func fetchPages(chapterUrl: String, chapterId: String) async throws -> [RemotePage]
 }
 
+// MARK: - Shared Browser Session & Challenge Detection
+
+public final class SourceWebSession: @unchecked Sendable {
+    public static let shared = SourceWebSession()
+
+    private let lock = NSLock()
+    private let uaKey = "genesis.webSession.userAgent"
+    private let defaultUserAgent = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1"
+
+    private init() {}
+
+    public var userAgent: String {
+        get {
+            lock.lock()
+            defer { lock.unlock() }
+            if let saved = UserDefaults.standard.string(forKey: uaKey), !saved.isEmpty {
+                return saved
+            }
+            return defaultUserAgent
+        }
+        set {
+            lock.lock()
+            defer { lock.unlock() }
+            let clean = newValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !clean.isEmpty {
+                UserDefaults.standard.set(clean, forKey: uaKey)
+            }
+        }
+    }
+
+    public func applySessionHeaders(to request: inout URLRequest) {
+        request.httpShouldHandleCookies = true
+        if request.value(forHTTPHeaderField: "User-Agent") == nil {
+            request.setValue(userAgent, forHTTPHeaderField: "User-Agent")
+        }
+        if request.value(forHTTPHeaderField: "Accept-Language") == nil {
+            request.setValue("en-US,en;q=0.9", forHTTPHeaderField: "Accept-Language")
+        }
+        if request.value(forHTTPHeaderField: "Cookie") == nil,
+           let url = request.url,
+           let cookies = HTTPCookieStorage.shared.cookies(for: url),
+           !cookies.isEmpty {
+            let fields = HTTPCookie.requestHeaderFields(with: cookies)
+            for (k, v) in fields {
+                request.setValue(v, forHTTPHeaderField: k)
+            }
+        }
+    }
+
+    public static func isInteractiveChallenge(statusCode: Int, headers: [AnyHashable: Any], bodyText: String) -> Bool {
+        var normalizedHeaders: [String: String] = [:]
+        for (k, v) in headers {
+            normalizedHeaders["\(k)".lowercased()] = "\(v)".lowercased()
+        }
+
+        if let cfMitigated = normalizedHeaders["cf-mitigated"], cfMitigated.contains("challenge") {
+            return true
+        }
+
+        guard statusCode == 403 || statusCode == 503 || statusCode == 429 else {
+            return false
+        }
+
+        let lowerBody = String(bodyText.prefix(16_384)).lowercased()
+        let markers = [
+            "just a moment",
+            "attention required",
+            "challenges.cloudflare.com",
+            "_cf_chl_opt",
+            "cf-browser-verification",
+            "cf-challenge",
+            "challenge-platform",
+            "verify you are human",
+            "ddos-guard"
+        ]
+        if markers.contains(where: { lowerBody.contains($0) }) {
+            return true
+        }
+
+        if (normalizedHeaders["server"] ?? "").contains("cloudflare"), lowerBody.contains("ray id") {
+            return true
+        }
+
+        return false
+    }
+}
+
 // MARK: - HTTP Helper for Sync JS Bridge & Async Swift Providers
 
 private final class SyncHTTPBox: @unchecked Sendable {
     var text: String = ""
     var errorMessage: String?
+    var challengeURL: URL?
 }
 
 private enum SourceHTTP {
-    static let mobileUserAgent = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1 Genesis/0.2"
-
-    static func syncRequest(urlString: String, method: String, body: String?, headers: [String: String]?) -> String {
+    static func syncRequest(
+        urlString: String,
+        method: String,
+        body: String?,
+        headers: [String: String]?,
+        onChallenge: ((URL) -> Void)? = nil
+    ) -> String {
         guard let url = URL(string: urlString) else { return "" }
         var req = URLRequest(url: url, timeoutInterval: 15)
         req.httpMethod = method
-        req.setValue(mobileUserAgent, forHTTPHeaderField: "User-Agent")
+        SourceWebSession.shared.applySessionHeaders(to: &req)
         if let headers {
             for (k, v) in headers {
                 req.setValue(v, forHTTPHeaderField: k)
@@ -52,27 +147,58 @@ private enum SourceHTTP {
 
         let box = SyncHTTPBox()
         let sem = DispatchSemaphore(value: 0)
-        URLSession.shared.dataTask(with: req) { data, _, error in
+        URLSession.shared.dataTask(with: req) { data, resp, error in
             if let error {
                 box.errorMessage = error.localizedDescription
             } else if let data {
                 box.text = String(data: data, encoding: .utf8)
                     ?? String(decoding: data, as: UTF8.self)
             }
+            if let http = resp as? HTTPURLResponse,
+               SourceWebSession.isInteractiveChallenge(
+                   statusCode: http.statusCode,
+                   headers: http.allHeaderFields,
+                   bodyText: box.text
+               ) {
+                box.challengeURL = http.url ?? url
+            }
             sem.signal()
         }.resume()
         _ = sem.wait(timeout: .now() + 16)
+        if let challengeURL = box.challengeURL {
+            onChallenge?(challengeURL)
+            return ""
+        }
         return box.text
     }
 
-    static func asyncData(url: URL, headers: [String: String] = [:]) async throws -> Data {
+    static func asyncData(
+        url: URL,
+        headers: [String: String] = [:],
+        sourceName: String? = nil
+    ) async throws -> Data {
         var req = URLRequest(url: url, timeoutInterval: 20)
-        req.setValue("Genesis-iOS/0.2.0", forHTTPHeaderField: "User-Agent")
+        if url.host?.lowercased() == "api.mangadex.org" {
+            req.setValue("Genesis-iOS/0.2.0", forHTTPHeaderField: "User-Agent")
+        } else {
+            SourceWebSession.shared.applySessionHeaders(to: &req)
+        }
         for (k, v) in headers {
             req.setValue(v, forHTTPHeaderField: k)
         }
         let (data, resp) = try await URLSession.shared.data(for: req)
         if let http = resp as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+            let preview = String(data: data.prefix(16_384), encoding: .utf8) ?? ""
+            if SourceWebSession.isInteractiveChallenge(
+                statusCode: http.statusCode,
+                headers: http.allHeaderFields,
+                bodyText: preview
+            ) {
+                throw SourceRuntimeError.interactiveVerificationRequired(
+                    url: http.url ?? url,
+                    sourceName: sourceName ?? url.host ?? "Source"
+                )
+            }
             throw SourceRuntimeError.networkFailure("HTTP \(http.statusCode) from \(url.host ?? url.absoluteString)")
         }
         return data
@@ -181,7 +307,8 @@ public struct JavaScriptSourceProvider: MangaSourceProvider, Sendable {
         let script = sourceConfig.scriptBody
         let cfg = sourceConfig
         return try await Task.detached(priority: .userInitiated) {
-            let ctx = try Self.makeContext(scriptBody: script)
+            let challengeBox = ChallengeCaptureBox()
+            let ctx = try Self.makeContext(scriptBody: script, challengeBox: challengeBox)
             guard let sourceObj = ctx.objectForKeyedSubscript("source"), !sourceObj.isUndefined else {
                 throw SourceRuntimeError.scriptError("Script must define a top-level `var source = { ... }` object.")
             }
@@ -189,11 +316,11 @@ public struct JavaScriptSourceProvider: MangaSourceProvider, Sendable {
             let trimmed = query.query.trimmingCharacters(in: .whitespacesAndNewlines)
             let resultValue: JSValue?
             if !trimmed.isEmpty {
-                resultValue = try Self.callMethod("search", on: sourceObj, args: [trimmed, query.page], in: ctx)
+                resultValue = try Self.callMethod("search", on: sourceObj, args: [trimmed, query.page], in: ctx, challengeBox: challengeBox, sourceName: cfg.name)
             } else if query.sort == .latest, let fn = sourceObj.objectForKeyedSubscript("getLatest"), !fn.isUndefined {
-                resultValue = try Self.callMethod("getLatest", on: sourceObj, args: [query.page], in: ctx)
+                resultValue = try Self.callMethod("getLatest", on: sourceObj, args: [query.page], in: ctx, challengeBox: challengeBox, sourceName: cfg.name)
             } else {
-                resultValue = try Self.callMethod("getPopular", on: sourceObj, args: [query.page], in: ctx)
+                resultValue = try Self.callMethod("getPopular", on: sourceObj, args: [query.page], in: ctx, challengeBox: challengeBox, sourceName: cfg.name)
             }
 
             guard let rawArray = resultValue?.toObject() as? [[String: Any]] else {
@@ -234,12 +361,13 @@ public struct JavaScriptSourceProvider: MangaSourceProvider, Sendable {
         let script = sourceConfig.scriptBody
         let cfg = sourceConfig
         return try await Task.detached(priority: .userInitiated) {
-            let ctx = try Self.makeContext(scriptBody: script)
+            let challengeBox = ChallengeCaptureBox()
+            let ctx = try Self.makeContext(scriptBody: script, challengeBox: challengeBox)
             guard let sourceObj = ctx.objectForKeyedSubscript("source"), !sourceObj.isUndefined else {
                 throw SourceRuntimeError.scriptError("Missing `source` object.")
             }
 
-            let result = try Self.callMethod("getChapters", on: sourceObj, args: [mangaUrl, mangaId], in: ctx)
+            let result = try Self.callMethod("getChapters", on: sourceObj, args: [mangaUrl, mangaId], in: ctx, challengeBox: challengeBox, sourceName: cfg.name)
             guard let rawArray = result?.toObject() as? [[String: Any]] else {
                 return []
             }
@@ -274,12 +402,13 @@ public struct JavaScriptSourceProvider: MangaSourceProvider, Sendable {
         let script = sourceConfig.scriptBody
         let cfg = sourceConfig
         return try await Task.detached(priority: .userInitiated) {
-            let ctx = try Self.makeContext(scriptBody: script)
+            let challengeBox = ChallengeCaptureBox()
+            let ctx = try Self.makeContext(scriptBody: script, challengeBox: challengeBox)
             guard let sourceObj = ctx.objectForKeyedSubscript("source"), !sourceObj.isUndefined else {
                 throw SourceRuntimeError.scriptError("Missing `source` object.")
             }
 
-            let result = try Self.callMethod("getPages", on: sourceObj, args: [chapterUrl, chapterId], in: ctx)
+            let result = try Self.callMethod("getPages", on: sourceObj, args: [chapterUrl, chapterId], in: ctx, challengeBox: challengeBox, sourceName: cfg.name)
             if let urls = result?.toObject() as? [String] {
                 let ref = chapterUrl.hasPrefix("http") ? chapterUrl : cfg.baseUrl
                 return urls.enumerated().map { idx, u in
@@ -303,7 +432,27 @@ public struct JavaScriptSourceProvider: MangaSourceProvider, Sendable {
 
     // MARK: - Bridge Setup
 
-    private static func makeContext(scriptBody: String) throws -> JSContext {
+    private final class ChallengeCaptureBox: @unchecked Sendable {
+        private let lock = NSLock()
+        private var _url: URL?
+
+        var url: URL? {
+            get {
+                lock.lock()
+                defer { lock.unlock() }
+                return _url
+            }
+            set {
+                lock.lock()
+                defer { lock.unlock() }
+                if _url == nil {
+                    _url = newValue
+                }
+            }
+        }
+    }
+
+    private static func makeContext(scriptBody: String, challengeBox: ChallengeCaptureBox? = nil) throws -> JSContext {
         guard !scriptBody.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             throw SourceRuntimeError.scriptError("This source does not have a JS script attached yet.")
         }
@@ -314,7 +463,7 @@ public struct JavaScriptSourceProvider: MangaSourceProvider, Sendable {
         ctx.exceptionHandler = { _, exception in
             capturedError = exception?.toString() ?? "Unknown JavaScript error"
         }
-        registerBridge(in: ctx)
+        registerBridge(in: ctx, challengeBox: challengeBox)
         ctx.evaluateScript(scriptBody)
         if let capturedError {
             throw SourceRuntimeError.scriptError(capturedError)
@@ -322,26 +471,40 @@ public struct JavaScriptSourceProvider: MangaSourceProvider, Sendable {
         return ctx
     }
 
-    private static func callMethod(_ name: String, on object: JSValue, args: [Any], in ctx: JSContext) throws -> JSValue? {
+    private static func callMethod(
+        _ name: String,
+        on object: JSValue,
+        args: [Any],
+        in ctx: JSContext,
+        challengeBox: ChallengeCaptureBox? = nil,
+        sourceName: String = "Source"
+    ) throws -> JSValue? {
         var capturedError: String?
         ctx.exceptionHandler = { _, exception in
             capturedError = exception?.toString() ?? "JavaScript execution error"
         }
         let val = object.invokeMethod(name, withArguments: args)
+        if let challengeURL = challengeBox?.url {
+            throw SourceRuntimeError.interactiveVerificationRequired(url: challengeURL, sourceName: sourceName)
+        }
         if let capturedError {
             throw SourceRuntimeError.scriptError(capturedError)
         }
         return val
     }
 
-    private static func registerBridge(in ctx: JSContext) {
+    private static func registerBridge(in ctx: JSContext, challengeBox: ChallengeCaptureBox? = nil) {
         let bridge = JSValue(newObjectIn: ctx)
 
         let httpGet: @convention(block) (String, [String: String]?) -> String = { url, headers in
-            SourceHTTP.syncRequest(urlString: url, method: "GET", body: nil, headers: headers)
+            SourceHTTP.syncRequest(urlString: url, method: "GET", body: nil, headers: headers) { challengeURL in
+                challengeBox?.url = challengeURL
+            }
         }
         let httpPost: @convention(block) (String, String, [String: String]?) -> String = { url, body, headers in
-            SourceHTTP.syncRequest(urlString: url, method: "POST", body: body, headers: headers)
+            SourceHTTP.syncRequest(urlString: url, method: "POST", body: body, headers: headers) { challengeURL in
+                challengeBox?.url = challengeURL
+            }
         }
         let matchAll: @convention(block) (String, String) -> [[String]] = { text, pattern in
             guard let regex = try? NSRegularExpression(pattern: pattern, options: [.dotMatchesLineSeparators]) else {
@@ -440,7 +603,7 @@ public struct MangaDexSourceProvider: MangaSourceProvider, Sendable {
         comps.queryItems = items
         guard let url = comps.url else { throw SourceRuntimeError.invalidURL(apiBase) }
 
-        let data = try await SourceHTTP.asyncData(url: url)
+        let data = try await SourceHTTP.asyncData(url: url, sourceName: sourceConfig.name)
         guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
               let list = root["data"] as? [[String: Any]] else {
             throw SourceRuntimeError.invalidResponse("Unexpected MangaDex response")
@@ -529,7 +692,7 @@ public struct MangaDexSourceProvider: MangaSourceProvider, Sendable {
         ]
         guard let url = comps.url else { throw SourceRuntimeError.invalidURL(apiBase) }
 
-        let data = try await SourceHTTP.asyncData(url: url)
+        let data = try await SourceHTTP.asyncData(url: url, sourceName: sourceConfig.name)
         guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
               let list = root["data"] as? [[String: Any]] else {
             return []
@@ -577,7 +740,7 @@ public struct MangaDexSourceProvider: MangaSourceProvider, Sendable {
         guard let url = URL(string: "\(apiBase)/at-home/server/\(chUUID)") else {
             throw SourceRuntimeError.invalidURL(chUUID)
         }
-        let data = try await SourceHTTP.asyncData(url: url)
+        let data = try await SourceHTTP.asyncData(url: url, sourceName: sourceConfig.name)
         guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
               let baseUrl = root["baseUrl"] as? String,
               let chapter = root["chapter"] as? [String: Any],
@@ -618,7 +781,7 @@ public struct OPDSSourceProvider: MangaSourceProvider, Sendable {
         guard let url = URL(string: sourceConfig.baseUrl) else {
             throw SourceRuntimeError.invalidURL(sourceConfig.baseUrl)
         }
-        let data = try await SourceHTTP.asyncData(url: url)
+        let data = try await SourceHTTP.asyncData(url: url, sourceName: sourceConfig.name)
         let xml = String(data: data, encoding: .utf8) ?? ""
         let entries = matches(in: xml, pattern: "<entry>([\\s\\S]*?)</entry>")
         let q = query.query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -735,7 +898,7 @@ public struct SourceEngine: Sendable {
     }
 
     public func fetchRepoIndex(from url: URL) async throws -> RepoIndexManifest {
-        let data = try await SourceHTTP.asyncData(url: url)
+        let data = try await SourceHTTP.asyncData(url: url, sourceName: sourceConfig.name)
         return try JSONDecoder().decode(RepoIndexManifest.self, from: data)
     }
 

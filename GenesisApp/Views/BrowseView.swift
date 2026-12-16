@@ -207,11 +207,28 @@ public struct BrowseView: View {
                                     .font(.caption)
                                     .foregroundStyle(p.textMuted)
                                     .multilineTextAlignment(.center)
-                                Button("Retry") {
-                                    triggerLiveFetchIfNeeded()
+                                HStack(spacing: 16) {
+                                    Button("Retry") {
+                                        triggerLiveFetchIfNeeded()
+                                    }
+                                    .font(.caption.weight(.bold))
+                                    .foregroundStyle(p.actionText)
+
+                                    if let activeSrc = activeLiveSource {
+                                        Button("Open in WebView") {
+                                            store.openSourceWebView(
+                                                urlString: activeSrc.baseUrl,
+                                                sourceName: activeSrc.name,
+                                                isVerificationPrompt: true
+                                            ) {
+                                                triggerLiveFetchIfNeeded()
+                                            }
+                                        }
+                                        .font(.caption.weight(.bold))
+                                        .foregroundStyle(p.text)
+                                        .accessibilityIdentifier("browse-open-webview-btn")
+                                    }
                                 }
-                                .font(.caption.weight(.bold))
-                                .foregroundStyle(p.actionText)
                             }
                             .padding(.vertical, 24)
                         } else {
@@ -562,13 +579,14 @@ public struct BrowseView: View {
                         Spacer()
 
                         Button {
-                            store.openWebsite(mainSrc.baseUrl)
+                            store.openSourceWebView(urlString: mainSrc.baseUrl, sourceName: mainSrc.name)
                         } label: {
                             Image(systemName: "safari")
                                 .frame(width: 34, height: 34)
                                 .background(p.surface2, in: Circle())
                                 .foregroundStyle(p.textMuted)
                         }
+                        .accessibilityIdentifier("source-webview-btn-\(mainSrc.id)")
                         Button {
                             store.removeSource(mainSrc.id)
                         } label: {
@@ -660,7 +678,7 @@ public struct BrowseView: View {
                             .foregroundStyle(p.actionText)
                     }
                     Button {
-                        store.openWebsite(src.baseUrl)
+                        store.openSourceWebView(urlString: src.baseUrl, sourceName: src.name)
                     } label: {
                         Image(systemName: "safari")
                             .font(.caption)
@@ -668,6 +686,7 @@ public struct BrowseView: View {
                             .background(p.surface2, in: Circle())
                             .foregroundStyle(p.textMuted)
                     }
+                    .accessibilityIdentifier("source-webview-btn-\(src.id)")
                 }
                 .padding(12)
                 .background(p.surface, in: RoundedRectangle(cornerRadius: 18, style: .continuous))

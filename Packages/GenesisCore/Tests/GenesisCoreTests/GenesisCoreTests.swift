@@ -514,4 +514,59 @@ struct GenesisCoreTests {
         #expect(refreshed?.version == "2.0.0")
         #expect(refreshed?.scriptBody == BuiltInSources.weebCentralJS)
     }
+
+    @Test("Cloudflare/interactive challenge detection and WebSession headers")
+    func testInteractiveChallengeDetectionAndSessionHeaders() {
+        let cfMitigated = SourceWebSession.isInteractiveChallenge(
+            statusCode: 403,
+            headers: ["cf-mitigated": "challenge"],
+            bodyText: ""
+        )
+        let justAMoment = SourceWebSession.isInteractiveChallenge(
+            statusCode: 503,
+            headers: [:],
+            bodyText: "<html><head><title>Just a moment...</title></head><body>Checking browser</body></html>"
+        )
+        let turnstile = SourceWebSession.isInteractiveChallenge(
+            statusCode: 403,
+            headers: [:],
+            bodyText: "<script src='https://challenges.cloudflare.com/turnstile/v0/api.js'></script>"
+        )
+        let normalOk = SourceWebSession.isInteractiveChallenge(
+            statusCode: 200,
+            headers: [:],
+            bodyText: "<html><body>Normal Manga Page</body></html>"
+        )
+        let notFound = SourceWebSession.isInteractiveChallenge(
+            statusCode: 404,
+            headers: [:],
+            bodyText: "<html><body>Not Found</body></html>"
+        )
+
+        #expect(cfMitigated == true)
+        #expect(justAMoment == true)
+        #expect(turnstile == true)
+        #expect(normalOk == false)
+        #expect(notFound == false)
+
+        let testURL = URL(string: "https://challenge-test.genesis.local/manga")!
+        HTTPCookieStorage.shared.cookieAcceptPolicy = .always
+        if let cookie = HTTPCookie(properties: [
+            .domain: "challenge-test.genesis.local",
+            .path: "/",
+            .name: "cf_clearance",
+            .value: "test_token_123"
+        ]) {
+            HTTPCookieStorage.shared.setCookie(cookie)
+        }
+
+        var req = URLRequest(url: testURL)
+        SourceWebSession.shared.applySessionHeaders(to: &req)
+        let uaHeader = req.value(forHTTPHeaderField: "User-Agent") ?? ""
+        let cookieHeader = req.value(forHTTPHeaderField: "Cookie") ?? ""
+
+        #expect(req.httpShouldHandleCookies == true)
+        #expect(!uaHeader.isEmpty)
+        #expect(cookieHeader.contains("cf_clearance=test_token_123"))
+    }
 }

@@ -84,6 +84,9 @@ public struct RootTabView: View {
             SafariWebView(url: item.url)
                 .ignoresSafeArea()
         }
+        .sheet(item: $bindableStore.webVerificationRequest) { req in
+            SourceWebViewSheet(request: req)
+        }
     }
 
     private func nowReadingBar(_ manga: MangaRecord, palette p: GenesisPalette) -> some View {

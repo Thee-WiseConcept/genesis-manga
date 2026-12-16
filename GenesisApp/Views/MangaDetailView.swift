@@ -285,20 +285,46 @@ public struct MangaDetailView: View {
                     .padding(.vertical, 28)
                 } else if displayedChapters.isEmpty {
                     VStack(spacing: 10) {
-                        Text("No chapters loaded yet")
+                        Text(store.chapterLoadError ?? "No chapters loaded yet")
                             .font(.subheadline.weight(.medium))
                             .foregroundStyle(p.textMuted)
-                        Button {
-                            Task { await store.refreshChapters(for: manga) }
-                        } label: {
-                            Label("Reload Chapters", systemImage: "arrow.clockwise")
-                                .font(.caption.weight(.bold))
-                                .foregroundStyle(p.onAction)
-                                .padding(.horizontal, 14)
-                                .padding(.vertical, 8)
-                                .background(p.action, in: Capsule())
+                            .multilineTextAlignment(.center)
+                        HStack(spacing: 10) {
+                            Button {
+                                Task { await store.refreshChapters(for: manga) }
+                            } label: {
+                                Label("Reload Chapters", systemImage: "arrow.clockwise")
+                                    .font(.caption.weight(.bold))
+                                    .foregroundStyle(p.onAction)
+                                    .padding(.horizontal, 14)
+                                    .padding(.vertical, 8)
+                                    .background(p.action, in: Capsule())
+                            }
+                            .buttonStyle(.plain)
+
+                            if store.isLiveManga(manga) {
+                                Button {
+                                    let targetURL = manga.siteUrl.isEmpty
+                                        ? (store.sources.first(where: { $0.id == manga.sourceId })?.baseUrl ?? "")
+                                        : manga.siteUrl
+                                    store.openSourceWebView(
+                                        urlString: targetURL,
+                                        sourceName: manga.sourceName,
+                                        isVerificationPrompt: true
+                                    ) {
+                                        Task { await store.refreshChapters(for: manga) }
+                                    }
+                                } label: {
+                                    Label("Open in WebView", systemImage: "safari")
+                                        .font(.caption.weight(.bold))
+                                        .foregroundStyle(p.text)
+                                        .padding(.horizontal, 14)
+                                        .padding(.vertical, 8)
+                                        .background(p.surface2, in: Capsule())
+                                }
+                                .buttonStyle(.plain)
+                            }
                         }
-                        .buttonStyle(.plain)
                     }
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 24)

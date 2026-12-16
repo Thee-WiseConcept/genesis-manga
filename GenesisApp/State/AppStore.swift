@@ -27,6 +27,7 @@ public final class AppStore {
     public var detailManga: MangaRecord?
     public var readerManga: MangaRecord?
     public var safariItem: WebURLItem?
+    public var webVerificationRequest: WebVerificationRequest?
     public var peekedNSFWIds: Set<String> = []
 
     // Persisted Preferences
@@ -112,6 +113,7 @@ public final class AppStore {
     public var isLoadingLiveFeed: Bool = false
     public var liveFeedError: String?
     public var isLoadingChapters: Bool = false
+    public var chapterLoadError: String?
     public var availableSourceUpdates: [SourceUpdateCandidate] = []
     public var isCheckingSourceUpdates: Bool = false
 
@@ -427,10 +429,23 @@ public final class AppStore {
         } catch {
             liveFeedError = error.localizedDescription
             isLoadingLiveFeed = false
+            _ = presentWebViewIfVerificationNeeded(error) { [weak self] in
+                guard let self else { return }
+                Task {
+                    await self.fetchLiveFeed(
+                        source: source,
+                        query: query,
+                        sort: sort,
+                        status: status,
+                        genre: genre
+                    )
+                }
+            }
         }
     }
 
     public func openRemoteManga(_ manga: MangaRecord) {
+        chapterLoadError = nil
         if !allManga.contains(where: { $0.id == manga.id }) {
             try? db.upsertManga(manga)
             loadAll()
@@ -443,6 +458,7 @@ public final class AppStore {
               let src = sources.first(where: { $0.id == manga.sourceId })
         else { return }
         isLoadingChapters = true
+        chapterLoadError = nil
         defer { isLoadingChapters = false }
         do {
             let provider = try sourceEngine.provider(for: src)
@@ -452,7 +468,14 @@ public final class AppStore {
                 loadAll()
             }
         } catch {
-            showToast("Chapter sync failed: \(error.localizedDescription)")
+            chapterLoadError = error.localizedDescription
+            let prompted = presentWebViewIfVerificationNeeded(error) { [weak self] in
+                guard let self else { return }
+                Task { await self.refreshChapters(for: manga) }
+            }
+            if !prompted {
+                showToast("Chapter sync failed: \(error.localizedDescription)")
+            }
         }
     }
 
@@ -618,6 +641,44 @@ public final class AppStore {
         let normalized = urlString.hasPrefix("http") ? urlString : "https://\(urlString)"
         guard let url = URL(string: normalized) else { return }
         safariItem = WebURLItem(url: url)
+    }
+
+    public func openSourceWebView(
+        urlString: String,
+        sourceName: String,
+        isVerificationPrompt: Bool = false,
+        onComplete: (@MainActor () -> Void)? = nil
+    ) {
+        let trimmed = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            showToast("No website URL configured for \(sourceName)")
+            return
+        }
+        let normalized = trimmed.hasPrefix("http") ? trimmed : "https://\(trimmed)"
+        guard let url = URL(string: normalized) else { return }
+        webVerificationRequest = WebVerificationRequest(
+            url: url,
+            sourceName: sourceName,
+            isVerificationPrompt: isVerificationPrompt,
+            onComplete: onComplete
+        )
+    }
+
+    @discardableResult
+    public func presentWebViewIfVerificationNeeded(
+        _ error: Error,
+        onRetry: @escaping @MainActor () -> Void
+    ) -> Bool {
+        guard case SourceRuntimeError.interactiveVerificationRequired(let url, let sourceName) = error else {
+            return false
+        }
+        webVerificationRequest = WebVerificationRequest(
+            url: url,
+            sourceName: sourceName,
+            isVerificationPrompt: true,
+            onComplete: onRetry
+        )
+        return true
     }
 
     // MARK: - Backup & Local Archive Imports
