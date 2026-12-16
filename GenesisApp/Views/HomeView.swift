@@ -641,7 +641,8 @@ public struct HomeView: View {
                             trendingPodiumPosterCard(displayItems[2], rank: 3, palette: p)
                         } else {
                             Color.clear
-                                .frame(maxWidth: .infinity, height: 186)
+                                .frame(maxWidth: .infinity)
+                                .frame(height: 186)
                         }
                     }
                 }
