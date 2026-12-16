@@ -898,7 +898,7 @@ public struct SourceEngine: Sendable {
     }
 
     public func fetchRepoIndex(from url: URL) async throws -> RepoIndexManifest {
-        let data = try await SourceHTTP.asyncData(url: url, sourceName: sourceConfig.name)
+        let data = try await SourceHTTP.asyncData(url: url)
         return try JSONDecoder().decode(RepoIndexManifest.self, from: data)
     }
 
