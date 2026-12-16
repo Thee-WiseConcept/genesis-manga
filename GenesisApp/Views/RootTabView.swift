@@ -110,6 +110,7 @@ public struct RootTabView: View {
                     }
                     .frame(height: 4)
                 }
+                .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
 

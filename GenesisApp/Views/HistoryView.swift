@@ -20,7 +20,7 @@ public struct HistoryView: View {
     }
 
     private var totalPagesRead: Int {
-        max(1, store.sessions.reduce(0) { $0 + $1.pagesRead })
+        store.sessions.reduce(0) { $0 + $1.pagesRead }
     }
 
     private var topSeries: MangaRecord? {
@@ -80,7 +80,7 @@ public struct HistoryView: View {
                         .frame(width: 40, height: 40)
                         .background(p.actionSoft, in: Circle())
                     VStack(alignment: .leading, spacing: 2) {
-                        let activeDays = max(1, Set(store.sessions.map(\.localDay)).count)
+                        let activeDays = Set(store.sessions.map(\.localDay)).count
                         Text("\(activeDays)-day reading streak")
                             .font(.subheadline.weight(.bold))
                             .foregroundStyle(p.text)
@@ -126,6 +126,7 @@ public struct HistoryView: View {
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
                         .background(p.surface, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
                         .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).strokeBorder(p.cardRim, lineWidth: 1))
+                        .contentShape(Rectangle())
                         .onTapGesture { store.detailManga = top }
                     }
                 }
@@ -137,36 +138,51 @@ public struct HistoryView: View {
                     .foregroundStyle(p.text)
                     .padding(.top, 4)
 
-                ForEach(store.sessions.prefix(20)) { sess in
-                    if let target = mangaById[sess.mangaId], !(store.nsfwMode == .hide && target.isNSFW) {
-                        Button {
-                            store.openReader(for: target)
-                        } label: {
-                            HStack(spacing: 12) {
-                                CoverView(manga: target, blurred: store.isBlurred(target), cornerRadius: 8)
-                                    .frame(width: 44, height: 64)
-                                VStack(alignment: .leading, spacing: 3) {
-                                    Text(target.title)
-                                        .font(.subheadline.weight(.semibold))
-                                        .foregroundStyle(p.text)
-                                        .lineLimit(1)
-                                        .blur(radius: store.isBlurred(target) ? 5 : 0)
-                                    Text("\(sess.localDay) · \(max(1, sess.activeSeconds / 60))m read · \(sess.origin)")
-                                        .font(.caption.monospacedDigit())
-                                        .foregroundStyle(p.textMuted)
+                if store.sessions.isEmpty {
+                    VStack(spacing: 8) {
+                        Image(systemName: "clock")
+                            .font(.title2)
+                            .foregroundStyle(p.textMuted)
+                        Text("No reading history yet")
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(p.textMuted)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 36)
+                    .background(p.surface, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder(p.cardRim, lineWidth: 1))
+                } else {
+                    ForEach(store.sessions.prefix(20)) { sess in
+                        if let target = mangaById[sess.mangaId], !(store.nsfwMode == .hide && target.isNSFW) {
+                            Button {
+                                store.openReader(for: target)
+                            } label: {
+                                HStack(spacing: 12) {
+                                    CoverView(manga: target, blurred: store.isBlurred(target), cornerRadius: 8)
+                                        .frame(width: 44, height: 64)
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        Text(target.title)
+                                            .font(.subheadline.weight(.semibold))
+                                            .foregroundStyle(p.text)
+                                            .lineLimit(1)
+                                            .blur(radius: store.isBlurred(target) ? 5 : 0)
+                                        Text("\(sess.localDay) · \(max(1, sess.activeSeconds / 60))m read · \(sess.origin)")
+                                            .font(.caption.monospacedDigit())
+                                            .foregroundStyle(p.textMuted)
+                                    }
+                                    Spacer()
+                                    Image(systemName: "play.fill")
+                                        .font(.caption.weight(.bold))
+                                        .foregroundStyle(p.actionText)
+                                        .frame(width: 32, height: 32)
+                                        .background(p.actionSoft, in: Circle())
                                 }
-                                Spacer()
-                                Image(systemName: "play.fill")
-                                    .font(.caption.weight(.bold))
-                                    .foregroundStyle(p.actionText)
-                                    .frame(width: 32, height: 32)
-                                    .background(p.actionSoft, in: Circle())
+                                .padding(10)
+                                .background(p.surface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                                .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(p.cardRim, lineWidth: 1))
                             }
-                            .padding(10)
-                            .background(p.surface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-                            .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(p.cardRim, lineWidth: 1))
+                            .buttonStyle(.plain)
                         }
-                        .buttonStyle(.plain)
                     }
                 }
             }

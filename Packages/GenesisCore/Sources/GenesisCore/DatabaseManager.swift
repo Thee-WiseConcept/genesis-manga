@@ -125,6 +125,23 @@ public final class DatabaseManager: Sendable {
         }
     }
 
+    public func clearLibraryData() throws {
+        try dbQueue.write { db in
+            try ReadingSessionRecord.deleteAll(db)
+            try CategoryMangaRecord.deleteAll(db)
+            try ChapterRecord.deleteAll(db)
+            try MangaRecord.deleteAll(db)
+            try CategoryRecord.deleteAll(db)
+        }
+    }
+
+    public func clearReadingHistory() throws {
+        try dbQueue.write { db in
+            try ReadingSessionRecord.deleteAll(db)
+            try db.execute(sql: "UPDATE manga SET totalMinutesRead = 0")
+        }
+    }
+
     public func seedDemoDataIfEmpty() throws {
         try dbQueue.write { db in
             let existingCount = try MangaRecord.fetchCount(db)
@@ -453,8 +470,11 @@ public final class DatabaseManager: Sendable {
             for ch in chapters {
                 try ch.save(db)
             }
-            for catId in categoryIds {
-                try CategoryMangaRecord(categoryId: catId, mangaId: manga.id).save(db)
+            if !categoryIds.isEmpty {
+                let validCategories = Set(try String.fetchAll(db, sql: "SELECT id FROM category"))
+                for catId in categoryIds where validCategories.contains(catId) {
+                    try CategoryMangaRecord(categoryId: catId, mangaId: manga.id).save(db)
+                }
             }
         }
     }

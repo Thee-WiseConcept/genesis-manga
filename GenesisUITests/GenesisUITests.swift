@@ -139,5 +139,44 @@ final class GenesisUITests: XCTestCase {
         navRow.tap()
         let swipeOnlyPredicate = NSPredicate(format: "label CONTAINS[c] %@", "Swipe Only")
         XCTAssertTrue(app.descendants(matching: .any).matching(swipeOnlyPredicate).firstMatch.waitForExistence(timeout: 4))
+
+        // QA-10: Clear All Library Data -> Confirm Empty -> Restore Demo Library
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.15)).tap()
+        let backReader = app.buttons["reader-back-btn"].firstMatch
+        if !backReader.waitForExistence(timeout: 2) {
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        }
+        XCTAssertTrue(backReader.waitForExistence(timeout: 4))
+        backReader.tap()
+
+        let detailBack = app.buttons["detail-back-btn"].firstMatch
+        XCTAssertTrue(detailBack.waitForExistence(timeout: 4))
+        detailBack.tap()
+
+        app.buttons["tab-settings"].tap()
+        let storageRow = app.descendants(matching: .any)["settings-storage-row"].firstMatch
+        XCTAssertTrue(storageRow.waitForExistence(timeout: 4))
+        storageRow.tap()
+
+        let clearBtn = app.buttons["clear-library-btn"].firstMatch
+        XCTAssertTrue(clearBtn.waitForExistence(timeout: 4))
+        clearBtn.tap()
+
+        let confirmClear = app.buttons["Clear Library"].firstMatch
+        XCTAssertTrue(confirmClear.waitForExistence(timeout: 4))
+        confirmClear.tap()
+
+        app.buttons["tab-library"].tap()
+        XCTAssertTrue(app.staticTexts["No series in \"All\""].waitForExistence(timeout: 4), "Library should be empty after Clear All Library Data")
+
+        // Restore demo library cleanly
+        app.buttons["tab-settings"].tap()
+        XCTAssertTrue(storageRow.waitForExistence(timeout: 4))
+        storageRow.tap()
+        let restoreBtn = app.buttons["restore-demo-btn"].firstMatch
+        XCTAssertTrue(restoreBtn.waitForExistence(timeout: 4))
+        restoreBtn.tap()
+        app.buttons["tab-library"].tap()
+        XCTAssertTrue(app.descendants(matching: .any)["library-card-ashen-crown"].firstMatch.waitForExistence(timeout: 4))
     }
 }

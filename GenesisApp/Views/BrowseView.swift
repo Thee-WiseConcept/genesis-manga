@@ -113,6 +113,15 @@ public struct BrowseView: View {
                             .onSubmit {
                                 triggerLiveFetchIfNeeded()
                             }
+                        if !searchQuery.isEmpty {
+                            Button {
+                                searchQuery = ""
+                                triggerLiveFetchIfNeeded()
+                            } label: {
+                                Image(systemName: "xmark.circle.fill")
+                                    .foregroundStyle(p.textMuted)
+                            }
+                        }
                     }
                     .padding(.horizontal, 12)
                     .padding(.vertical, 9)
@@ -630,6 +639,7 @@ public struct BrowseView: View {
             .buttonStyle(.plain)
 
             Button {
+                let isSaved = store.libraryManga.contains(where: { $0.id == item.id })
                 if store.allManga.contains(where: { $0.id == item.id }) {
                     store.toggleInLibrary(item)
                 } else {
@@ -640,12 +650,14 @@ public struct BrowseView: View {
                     Haptics.lightTap()
                     store.showToast("Added \"\(item.title)\" to Library")
                 }
+                _ = isSaved
             } label: {
-                Image(systemName: item.inLibrary ? "checkmark" : "plus")
+                let isSaved = store.libraryManga.contains(where: { $0.id == item.id })
+                Image(systemName: isSaved ? "checkmark" : "plus")
                     .font(.subheadline.weight(.bold))
-                    .foregroundStyle(item.inLibrary ? Color.green : p.actionText)
+                    .foregroundStyle(isSaved ? Color.green : p.actionText)
                     .frame(width: 34, height: 34)
-                    .background((item.inLibrary ? Color.green.opacity(0.16) : Color.clear), in: Circle())
+                    .background((isSaved ? Color.green.opacity(0.16) : Color.clear), in: Circle())
             }
             .buttonStyle(.plain)
         }
@@ -695,10 +707,14 @@ public struct BrowseView: View {
                         filterGenre = ""
                         filterTheme = ""
                         filterDate = "Any time"
+                        triggerLiveFetchIfNeeded()
                     }
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Apply") { showFilterSheet = false }
+                    Button("Apply") {
+                        showFilterSheet = false
+                        triggerLiveFetchIfNeeded()
+                    }
                 }
             }
         }

@@ -454,4 +454,30 @@ struct GenesisCoreTests {
         #expect(preserved?.lastPageRead == 19)
         #expect(fetched.contains(where: { $0.id == "ch-new-55" }))
     }
+
+    @Test("Clear library data preserves sources and allows subsequent CBZ/manga inserts")
+    func testClearLibraryPreservesSourcesAndFK() throws {
+        let db = try DatabaseManager.inMemory()
+        try db.seedDemoDataIfEmpty()
+        #expect(try !db.fetchLibrary().isEmpty)
+        let sourceCountBefore = try db.fetchSources().count
+
+        try db.clearLibraryData()
+        #expect(try db.fetchAllManga().isEmpty)
+        #expect(try db.fetchLibrary().isEmpty)
+        #expect(try db.fetchCategories().isEmpty)
+        #expect(try db.fetchSessions().isEmpty)
+        #expect(try db.fetchSources().count == sourceCountBefore)
+
+        // Should not throw FK error even though "cat-reading" was cleared
+        let cbz = MangaRecord(
+            id: "local-cbz-after-clear",
+            sourceId: "local-cbz",
+            sourceName: "Local Manga",
+            url: "Vol1.cbz",
+            title: "Post Clear CBZ"
+        )
+        try db.upsertManga(cbz, categoryIds: ["cat-reading"])
+        #expect(try db.fetchLibrary().count == 1)
+    }
 }

@@ -79,6 +79,9 @@ public final class AppStore {
     public var hapticsEnabled: Bool {
         didSet { UserDefaults.standard.set(hapticsEnabled, forKey: "genesis.hapticsEnabled") }
     }
+    public var trackerAutoSync: Bool {
+        didSet { UserDefaults.standard.set(trackerAutoSync, forKey: "genesis.trackerAutoSync") }
+    }
     public var readerCropBorders: Bool = false
     public var readerAutoScroll: Bool = false
 
@@ -172,6 +175,11 @@ public final class AppStore {
             self.hapticsEnabled = UserDefaults.standard.bool(forKey: "genesis.hapticsEnabled")
         } else {
             self.hapticsEnabled = true
+        }
+        if UserDefaults.standard.object(forKey: "genesis.trackerAutoSync") != nil {
+            self.trackerAutoSync = UserDefaults.standard.bool(forKey: "genesis.trackerAutoSync")
+        } else {
+            self.trackerAutoSync = true
         }
 
         loadAll()
@@ -660,19 +668,66 @@ public final class AppStore {
     }
 
     public func clearAllDataAndReseed(seedDemo: Bool) {
+        detailManga = nil
+        readerManga = nil
+        pendingBundle = nil
+        pendingPreview = nil
+        importErrorMessage = nil
+        liveSearchResults = []
+        liveFeedError = nil
+        peekedNSFWIds = []
+
         do {
-            try db.clearAllData()
             UserDefaults.standard.set(true, forKey: "genesis.hasSeededOnce")
             if seedDemo {
+                try db.clearAllData()
                 try db.seedDemoDataIfEmpty()
+                Haptics.success()
                 showToast("Demo library restored")
             } else {
-                showToast("Library cleared")
+                try db.clearLibraryData()
+                Haptics.success()
+                showToast("All library data cleared")
             }
             loadAll()
         } catch {
             showToast("Reset failed: \(error.localizedDescription)")
         }
+    }
+
+    public func clearReadingHistory() {
+        do {
+            try db.clearReadingHistory()
+            loadAll()
+            Haptics.success()
+            showToast("Reading history cleared")
+        } catch {
+            showToast("Could not clear history: \(error.localizedDescription)")
+        }
+    }
+
+    public func exportLibraryJSON() -> String {
+        struct ExportPayload: Encodable {
+            let exportedAt: String
+            let libraryCount: Int
+            let titles: [MangaRecord]
+            let categories: [CategoryRecord]
+            let sessions: [ReadingSessionRecord]
+        }
+        let payload = ExportPayload(
+            exportedAt: ISO8601DateFormatter().string(from: Date()),
+            libraryCount: libraryManga.count,
+            titles: libraryManga,
+            categories: categories,
+            sessions: sessions
+        )
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        encoder.dateEncodingStrategy = .iso8601
+        guard let data = try? encoder.encode(payload),
+              let json = String(data: data, encoding: .utf8)
+        else { return "{}" }
+        return json
     }
 
     public func showToast(_ message: String) {

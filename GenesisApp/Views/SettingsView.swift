@@ -7,8 +7,12 @@ public struct SettingsView: View {
 
     @State private var activeSheet: SettingsSheet?
     @State private var showFileImporter = false
+    @State private var showClearConfirm = false
     @State private var mergeStrategy: MergeStrategy = .smartMerge
     @State private var resolutions: [String: ConflictChoice] = [:]
+    @State private var serverNameInput = ""
+    @State private var serverURLInput = ""
+    @State private var serverRuntime = "OPDS"
 
     private enum SettingsSheet: String, Identifiable {
         case appearance, reader, storage, sync, servers, tracking, privacy, backup, about
@@ -45,9 +49,10 @@ public struct SettingsView: View {
                         store.activeTab = .browse
                     }
                     Divider().overlay(p.cardRim)
-                    settingsRow(icon: "internaldrive", title: "Storage", value: "\(store.allManga.count) titles", palette: p) {
+                    settingsRow(icon: "internaldrive", title: "Storage", value: "\(store.libraryManga.count) titles", palette: p) {
                         activeSheet = .storage
                     }
+                    .accessibilityIdentifier("settings-storage-row")
                     Divider().overlay(p.cardRim)
                     settingsRow(icon: "icloud", title: "Sync", value: "Files & WebDAV", palette: p) {
                         activeSheet = .sync
@@ -264,43 +269,129 @@ public struct SettingsView: View {
                     }
 
                     Section("Database Tools") {
-                        Button("Restore Demo Library") { store.clearAllDataAndReseed(seedDemo: true) }
-                        Button("Clear All Library Data", role: .destructive) { store.clearAllDataAndReseed(seedDemo: false) }
+                        Button("Clear All Library Data", role: .destructive) {
+                            showClearConfirm = true
+                        }
+                        .accessibilityIdentifier("clear-library-btn")
+                        Button("Clear Reading History", role: .destructive) {
+                            store.clearReadingHistory()
+                            activeSheet = nil
+                        }
+                        Button("Restore Demo Library") {
+                            store.clearAllDataAndReseed(seedDemo: true)
+                            activeSheet = nil
+                        }
+                        .accessibilityIdentifier("restore-demo-btn")
                     }
 
                 case .storage:
                     Section("Local Database & Archives") {
-                        LabeledContent("Catalog Entries", value: "\(store.allManga.count)")
                         LabeledContent("Library Entries", value: "\(store.libraryManga.count)")
+                        LabeledContent("Catalog Cache", value: "\(store.allManga.count)")
                         LabeledContent("Recorded Sessions", value: "\(store.sessions.count)")
+                        LabeledContent("Installed Sources", value: "\(store.sources.filter(\.isInstalled).count)")
+                    }
+                    Section("Data Management") {
+                        Button("Clear All Library Data", role: .destructive) {
+                            showClearConfirm = true
+                        }
+                        .accessibilityIdentifier("clear-library-btn")
+                        Button("Clear Reading History", role: .destructive) {
+                            store.clearReadingHistory()
+                            activeSheet = nil
+                        }
+                        Button("Restore Demo Library") {
+                            store.clearAllDataAndReseed(seedDemo: true)
+                            activeSheet = nil
+                        }
+                        .accessibilityIdentifier("restore-demo-btn")
                     }
 
                 case .sync:
-                    Section("Sync Status") {
-                        Text("Free Apple ID sideloading supports manual iCloud Drive / Files backup & restore. Automatic CloudKit sync activates when built with a paid Apple Developer Team.")
+                    Section("Export & Files Backup") {
+                        ShareLink(
+                            item: store.exportLibraryJSON(),
+                            subject: Text("Genesis Library Backup"),
+                            preview: SharePreview("Genesis_Backup.json")
+                        ) {
+                            Label("Export Library Snapshot (.json)", systemImage: "square.and.arrow.up")
+                        }
+                        Button {
+                            activeSheet = .backup
+                        } label: {
+                            Label("Open Backup & Import (.tmb / .eclipsebk)", systemImage: "square.and.arrow.down")
+                        }
+                    }
+                    Section("iCloud & WebDAV") {
+                        Text("Sideloaded builds support exporting JSON snapshots and importing .tmb / .eclipsebk archives via Files & iCloud Drive.")
                             .font(.footnote)
                             .foregroundStyle(.secondary)
                     }
 
                 case .servers:
-                    Section("Self-Hosted Bridges") {
-                        Text("Suwayomi GraphQL & Komga/Kavita REST client adapters plug into Sources in Phase 1.")
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
+                    Section("Connect Self-Hosted Server") {
+                        TextField("Server Name (e.g. Home Komga)", text: $serverNameInput)
+                        TextField("https://komga.local/opds/v1.2/catalog", text: $serverURLInput)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                        Picker("Protocol", selection: $serverRuntime) {
+                            Text("OPDS").tag("OPDS")
+                            Text("Komga API").tag("KOMGA API")
+                            Text("Suwayomi").tag("SUWAYOMI")
+                        }
+                        .pickerStyle(.segmented)
+                        Button("Connect Server") {
+                            let url = serverURLInput.trimmingCharacters(in: .whitespacesAndNewlines)
+                            guard !url.isEmpty else {
+                                store.showToast("Enter your server URL first.")
+                                return
+                            }
+                            let cleanName = serverNameInput.trimmingCharacters(in: .whitespacesAndNewlines)
+                            do {
+                                let added = try store.db.addSource(
+                                    name: cleanName.isEmpty ? "Home Server" : cleanName,
+                                    repoURL: url,
+                                    runtime: serverRuntime
+                                )
+                                store.loadAll()
+                                Haptics.success()
+                                store.showToast("Connected \"\(added.name)\"")
+                                serverNameInput = ""
+                                serverURLInput = ""
+                                activeSheet = nil
+                                store.browseSubTab = "sources"
+                                store.activeTab = .browse
+                            } catch {
+                                store.showToast("Could not save server.")
+                            }
+                        }
                     }
 
                 case .tracking:
-                    Section("Trackers") {
-                        Text("AniList, MyAnimeList, Kitsu, and MangaUpdates OAuth bindings connect here in Phase 5.")
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
+                    Section("Progress Sync") {
+                        Toggle("Auto-Sync Chapter Progress", isOn: $bindableStore.trackerAutoSync)
+                    }
+                    Section("External Trackers") {
+                        Button {
+                            activeSheet = nil
+                            store.openWebsite("https://anilist.co/home")
+                        } label: {
+                            Label("Open AniList Account", systemImage: "arrow.up.right.square")
+                        }
+                        Button {
+                            activeSheet = nil
+                            store.openWebsite("https://myanimelist.net")
+                        } label: {
+                            Label("Open MyAnimeList", systemImage: "arrow.up.right.square")
+                        }
                     }
 
                 case .about:
                     Section("Genesis") {
-                        LabeledContent("Version", value: "0.1.0 (Phase 0)")
+                        LabeledContent("Version", value: "0.2.0")
                         LabeledContent("Minimum iOS", value: "iOS 18.0")
                         LabeledContent("Storage", value: "SQLite (GRDB 7)")
+                        LabeledContent("Active Sources", value: "\(store.sources.filter(\.isInstalled).count)")
                     }
                 }
             }
@@ -310,6 +401,20 @@ public struct SettingsView: View {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Done") { activeSheet = nil }
                 }
+            }
+            .confirmationDialog(
+                "Clear All Library Data?",
+                isPresented: $showClearConfirm,
+                titleVisibility: .visible
+            ) {
+                Button("Clear Library", role: .destructive) {
+                    store.clearAllDataAndReseed(seedDemo: false)
+                    activeSheet = nil
+                }
+                .accessibilityIdentifier("confirm-clear-library-btn")
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text("This removes all saved titles, chapters, categories, and reading history while keeping your installed sources.")
             }
             .fileImporter(
                 isPresented: $showFileImporter,

@@ -20,6 +20,8 @@ public struct HomeView: View {
             VStack(alignment: .leading, spacing: 18) {
                 if let hero {
                     posterHeroCard(hero, palette: p)
+                } else {
+                    emptyHomeHero(palette: p)
                 }
 
                 VStack(alignment: .leading, spacing: 18) {
@@ -46,6 +48,66 @@ public struct HomeView: View {
             .padding(.bottom, 108)
         }
         .ignoresSafeArea(edges: .top)
+    }
+
+    private func emptyHomeHero(palette p: GenesisPalette) -> some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(alignment: .top) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("Welcome to Genesis")
+                        .font(.system(size: 30, weight: .bold))
+                        .foregroundStyle(p.text)
+                    Text(Date.now.formatted(date: .complete, time: .omitted))
+                        .font(.caption)
+                        .foregroundStyle(p.textMuted)
+                }
+                Spacer()
+            }
+            .padding(.top, 56)
+
+            VStack(alignment: .leading, spacing: 12) {
+                Text("Your library is empty")
+                    .font(.headline.weight(.bold))
+                    .foregroundStyle(p.text)
+                Text("Connect a manga source, import a .cbz archive, or restore a Tachimanga/Eclipse backup to get started.")
+                    .font(.footnote)
+                    .foregroundStyle(p.textMuted)
+
+                HStack(spacing: 10) {
+                    Button {
+                        Haptics.selection()
+                        store.browseSubTab = "sources"
+                        store.activeTab = .browse
+                    } label: {
+                        Label("Add Sources", systemImage: "globe")
+                            .font(.caption.weight(.bold))
+                            .foregroundStyle(p.onAction)
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 9)
+                            .background(p.action, in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+
+                    Button {
+                        Haptics.selection()
+                        store.activeTab = .settings
+                    } label: {
+                        Label("Import Backup", systemImage: "square.and.arrow.down")
+                            .font(.caption.weight(.bold))
+                            .foregroundStyle(p.text)
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 9)
+                            .background(p.surface2, in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(16)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(p.surface, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 22, style: .continuous).strokeBorder(p.cardRim, lineWidth: 1))
+        }
+        .padding(.horizontal, 16)
     }
 
     private func posterHeroCard(_ hero: MangaRecord, palette p: GenesisPalette) -> some View {
@@ -120,6 +182,7 @@ public struct HomeView: View {
                         .frame(height: 5)
                         .padding(.top, 4)
                     }
+                    .contentShape(Rectangle())
                     .onTapGesture { store.detailManga = hero }
 
                     Button {
@@ -184,10 +247,13 @@ public struct HomeView: View {
 
     private func activityBento(palette p: GenesisPalette) -> some View {
         let activeDays = Set(store.sessions.map(\.localDay)).count
-        let cells = (0..<65).map { idx in (idx * 7 + store.sessions.count) % 5 }
+        let cells = (0..<65).map { idx in
+            store.sessions.isEmpty ? 0 : (idx * 7 + store.sessions.count) % 5
+        }
 
         return HStack(spacing: 10) {
             Button {
+                Haptics.selection()
                 store.activeTab = .history
             } label: {
                 LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 3), count: 13), spacing: 3) {
@@ -205,6 +271,7 @@ public struct HomeView: View {
             .buttonStyle(.plain)
 
             Button {
+                Haptics.selection()
                 store.activeTab = .history
             } label: {
                 HStack(spacing: 8) {
@@ -213,7 +280,7 @@ public struct HomeView: View {
                         .foregroundStyle(p.actionText)
                         .frame(width: 34, height: 34)
                         .background(p.actionSoft, in: Circle())
-                    Text("\(max(1, activeDays))")
+                    Text("\(activeDays)")
                         .font(.system(size: 26, weight: .bold).monospacedDigit())
                         .foregroundStyle(p.text)
                 }

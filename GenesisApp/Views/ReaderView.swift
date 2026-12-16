@@ -20,6 +20,7 @@ public struct ReaderView: View {
     @State private var isLoadingRemote = false
     @State private var remoteError: String?
     @State private var safariItem: WebURLItem?
+    @State private var scrollDrivenByAppear = false
 
     public init(manga: MangaRecord) {
         self.manga = manga
@@ -121,6 +122,14 @@ public struct ReaderView: View {
             preloadRemoteNeighbors(around: newPage)
             store.saveReaderProgress(mangaId: manga.id, chapterNumber: currentChapterNumber, page: newPage, totalPages: totalPages)
         }
+        .task(id: "\(store.readerAutoScroll)-\(showSettingsSheet)-\(showModeModal)") {
+            guard store.readerAutoScroll, !showSettingsSheet, !showModeModal else { return }
+            while !Task.isCancelled && store.readerAutoScroll {
+                try? await Task.sleep(for: .seconds(4))
+                guard !Task.isCancelled, store.readerAutoScroll, !showSettingsSheet, !showModeModal else { break }
+                stepPage(delta: 1)
+            }
+        }
         .sheet(item: $safariItem) { item in
             SafariWebView(url: item.url)
                 .ignoresSafeArea()
@@ -141,7 +150,9 @@ public struct ReaderView: View {
                                 .id(page)
                                 .onAppear {
                                     preloadCBZPage(number: page)
+                                    preloadRemotePage(number: page)
                                     if currentPage != page {
+                                        scrollDrivenByAppear = true
                                         currentPage = page
                                     }
                                 }
@@ -153,6 +164,15 @@ public struct ReaderView: View {
                 }
                 .onAppear {
                     proxy.scrollTo(currentPage, anchor: .top)
+                }
+                .onChange(of: currentPage) { _, newPage in
+                    if scrollDrivenByAppear {
+                        scrollDrivenByAppear = false
+                    } else {
+                        withAnimation(.easeInOut(duration: 0.2)) {
+                            proxy.scrollTo(newPage, anchor: .top)
+                        }
+                    }
                 }
             }
         } else if store.readerTransitionStyle == .pageCurl {
@@ -224,10 +244,13 @@ public struct ReaderView: View {
 
     @ViewBuilder
     private func pageView(pageNumber: Int) -> some View {
+        let cropScale: CGFloat = store.readerCropBorders ? 1.07 : 1.0
         if let uiImg = cachedPageImages[pageNumber] {
             Image(uiImage: uiImg)
                 .resizable()
                 .scaledToFit()
+                .scaleEffect(cropScale)
+                .clipped()
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else if isLoadingRemote || !remotePages.isEmpty || remoteError != nil {
             VStack(spacing: 12) {
@@ -251,6 +274,8 @@ public struct ReaderView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
             vectorMangaPageCanvas(pageNumber: pageNumber)
+                .scaleEffect(cropScale)
+                .clipped()
         }
     }
 
@@ -495,7 +520,9 @@ public struct ReaderView: View {
             Button {
                 let all = ReaderRotation.allCases
                 let idx = all.firstIndex(of: store.readerRotation) ?? 0
-                store.readerRotation = all[(idx + 1) % all.count]
+                let next = all[(idx + 1) % all.count]
+                store.readerRotation = next
+                applyOrientationPreference(next)
                 Haptics.selection()
             } label: {
                 HStack(spacing: 14) {
@@ -741,11 +768,32 @@ public struct ReaderView: View {
     }
 
     private func stepChapter(delta: Int) {
-        let nextCh = max(1, min(Double(max(1, manga.totalChapters)), currentChapterNumber + Double(delta)))
+        let chNums = store.chapters(for: manga.id)
+            .map(\.chapterNumber)
+            .sorted()
+        let nextCh: Double
+        if !chNums.isEmpty,
+           let curIdx = chNums.firstIndex(where: { abs($0 - currentChapterNumber) < 0.001 }) {
+            let targetIdx = max(0, min(chNums.count - 1, curIdx + delta))
+            nextCh = chNums[targetIdx]
+        } else {
+            nextCh = max(1, min(Double(max(1, manga.totalChapters)), currentChapterNumber + Double(delta)))
+        }
         currentChapterNumber = nextCh
         currentPage = 1
         Haptics.chapterTurn()
         store.saveReaderProgress(mangaId: manga.id, chapterNumber: currentChapterNumber, page: 1, totalPages: totalPages)
+    }
+
+    private func applyOrientationPreference(_ rot: ReaderRotation) {
+        guard let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first else { return }
+        let mask: UIInterfaceOrientationMask
+        switch rot {
+        case .followDevice: mask = .allButUpsideDown
+        case .portrait: mask = .portrait
+        case .landscape: mask = .landscape
+        }
+        scene.requestGeometryUpdate(.iOS(interfaceOrientations: mask))
     }
 
     private func loadCBZIfNeeded() {

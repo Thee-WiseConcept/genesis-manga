@@ -57,6 +57,7 @@ public struct MangaDetailView: View {
                             .frame(width: 38, height: 38)
                             .background(p.surface2, in: Circle())
                     }
+                    .accessibilityIdentifier("detail-back-btn")
 
                     Spacer()
 
@@ -129,6 +130,8 @@ public struct MangaDetailView: View {
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(manga.inLibrary ? p.actionText : p.text)
                             .frame(maxWidth: .infinity)
+                            .padding(.vertical, 6)
+                            .contentShape(Rectangle())
                     }
 
                     Button {
@@ -139,6 +142,8 @@ public struct MangaDetailView: View {
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(p.text)
                             .frame(maxWidth: .infinity)
+                            .padding(.vertical, 6)
+                            .contentShape(Rectangle())
                     }
                     .accessibilityIdentifier("detail-categories-btn")
 
@@ -149,6 +154,8 @@ public struct MangaDetailView: View {
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(p.text)
                             .frame(maxWidth: .infinity)
+                            .padding(.vertical, 6)
+                            .contentShape(Rectangle())
                     }
                 }
                 .padding(.vertical, 6)
