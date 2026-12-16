@@ -777,11 +777,15 @@ public struct BrowseView: View {
                 .frame(width: 54, height: 80)
 
             VStack(alignment: .leading, spacing: 4) {
-                Text(item.title)
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(p.text)
-                    .lineLimit(1)
-                    .blur(radius: store.isBlurred(item) ? 5 : 0)
+                ExpandableMangaTitle(
+                    title: item.title,
+                    font: .subheadline.weight(.semibold),
+                    color: p.text,
+                    accentColor: p.actionText,
+                    collapsedLines: 1,
+                    maxLength: 32,
+                    blurred: store.isBlurred(item)
+                )
                 HStack(spacing: 6) {
                     Text("\(item.sourceName) · \(item.totalChapters) ch")
                         .font(.caption)

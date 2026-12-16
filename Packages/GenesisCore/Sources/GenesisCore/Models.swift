@@ -861,3 +861,30 @@ public struct MigrationCandidate: Identifiable, Hashable, Sendable {
         self.matchedQuery = matchedQuery
     }
 }
+
+public enum TitleTruncation: Sendable {
+    public static func shouldCollapse(_ title: String, maxLength: Int = 34) -> Bool {
+        title.trimmingCharacters(in: .whitespacesAndNewlines).count > maxLength
+    }
+
+    public static func collapsedPreview(_ title: String, maxLength: Int = 34) -> String {
+        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.count > maxLength else { return trimmed }
+
+        let slice = String(trimmed.prefix(maxLength))
+        var cut: String
+        if let lastSpace = slice.lastIndex(of: " ") {
+            let wordCut = String(slice[..<lastSpace])
+            cut = wordCut.count >= maxLength / 2 ? wordCut : slice
+        } else {
+            cut = slice
+        }
+
+        let punctuation = CharacterSet(charactersIn: ",.:;-–—!")
+        cut = cut.trimmingCharacters(in: .whitespacesAndNewlines.union(punctuation))
+        if cut.isEmpty {
+            cut = slice.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        return cut + "…"
+    }
+}

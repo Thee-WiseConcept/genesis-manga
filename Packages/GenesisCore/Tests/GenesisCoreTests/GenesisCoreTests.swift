@@ -1027,4 +1027,31 @@ struct GenesisCoreTests {
         #expect(partial > 0.0 && partial < 0.80)
         #expect(unrelated == 0.0)
     }
+
+    @Test("TitleTruncation collapses long titles cleanly at word boundaries and preserves short ones")
+    func testTitleTruncationHelper() {
+        let shortTitle = "Ashen Crown"
+        let shortShouldCollapse = TitleTruncation.shouldCollapse(shortTitle)
+        let shortPreview = TitleTruncation.collapsedPreview(shortTitle)
+        #expect(shortShouldCollapse == false)
+        #expect(shortPreview == "Ashen Crown")
+
+        let longTitle = "That Time I Got Reincarnated as a Level 999 Archmage in Another World"
+        let longShouldCollapse = TitleTruncation.shouldCollapse(longTitle)
+        let longPreview = TitleTruncation.collapsedPreview(longTitle)
+        let longEndsWithEllipsis = longPreview.hasSuffix("…")
+        let longCount = longPreview.count
+        #expect(longShouldCollapse == true)
+        #expect(longEndsWithEllipsis == true)
+        #expect(longCount <= 35)
+
+        let unbrokenWord = String(repeating: "a", count: 45)
+        let unbrokenCollapse = TitleTruncation.shouldCollapse(unbrokenWord)
+        let unbrokenPreview = TitleTruncation.collapsedPreview(unbrokenWord)
+        let unbrokenEnds = unbrokenPreview.hasSuffix("…")
+        let unbrokenCount = unbrokenPreview.count
+        #expect(unbrokenCollapse == true)
+        #expect(unbrokenEnds == true)
+        #expect(unbrokenCount == 35)
+    }
 }

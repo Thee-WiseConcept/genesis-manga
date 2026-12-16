@@ -192,10 +192,16 @@ public struct MangaDetailView: View {
                         .frame(width: 108, height: 162)
 
                     VStack(alignment: .leading, spacing: 5) {
-                        Text(manga.title)
-                            .font(.title2.weight(.bold))
-                            .foregroundStyle(p.text)
-                            .blur(radius: blurred ? 5 : 0)
+                        ExpandableMangaTitle(
+                            title: manga.title,
+                            font: .title2.weight(.bold),
+                            color: p.text,
+                            accentColor: p.actionText,
+                            collapsedLines: 2,
+                            maxLength: 34,
+                            blurred: blurred,
+                            accessibilityID: "detail-manga-title"
+                        )
 
                         if let progressStatus = store.readingStatus(for: manga) {
                             ReadingStatusBadgeView(status: progressStatus)

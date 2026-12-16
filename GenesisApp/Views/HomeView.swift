@@ -4,6 +4,7 @@ import SwiftUI
 public struct HomeView: View {
     @Environment(AppStore.self) private var store
     @State private var showUpdatesSheet = false
+    @State private var showAllTrendingSheet = false
 
     public init() {}
 
@@ -91,6 +92,9 @@ public struct HomeView: View {
         }
         .sheet(isPresented: $showUpdatesSheet) {
             UpdatesFeedSheet()
+        }
+        .sheet(isPresented: $showAllTrendingSheet) {
+            TrendingAllSheet()
         }
     }
 
@@ -461,32 +465,57 @@ public struct HomeView: View {
 
     private func trendingSection(palette p: GenesisPalette) -> some View {
         let sourceTitle = store.homeTrendingSourceName.isEmpty ? "Live Sources" : store.homeTrendingSourceName
-        return VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Text("Trending on \(sourceTitle)")
-                    .font(.title3.weight(.bold))
-                    .foregroundStyle(p.text)
-                Spacer()
-                if store.isLoadingHomeTrending {
-                    ProgressView().scaleEffect(0.75)
-                } else {
-                    Text("\(store.homeTrendingManga.count) titles")
-                        .font(.caption.weight(.semibold).monospacedDigit())
+        let isOfflineFallback = store.homeTrendingManga.isEmpty && !store.isLoadingHomeTrending
+        let displayItems: [MangaRecord] = store.homeTrendingManga.isEmpty
+            ? store.visibleManga.filter { !$0.isNSFW }
+            : store.homeTrendingManga
+
+        return VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .center) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Trending")
+                        .font(.title3.weight(.bold))
+                        .foregroundStyle(p.text)
+                    Text(isOfflineFallback ? "Offline picks · \(sourceTitle)" : sourceTitle)
+                        .font(.caption.weight(.semibold))
                         .foregroundStyle(p.textMuted)
+                }
+                Spacer()
+                HStack(spacing: 8) {
+                    if store.isLoadingHomeTrending {
+                        ProgressView().scaleEffect(0.75)
+                    } else {
+                        Button {
+                            Haptics.selection()
+                            Task { await store.loadHomeTrendingIfNeeded(force: true) }
+                        } label: {
+                            Image(systemName: "arrow.triangle.2.circlepath")
+                                .font(.caption.weight(.bold))
+                                .foregroundStyle(p.actionText)
+                                .padding(7)
+                                .background(p.surface2, in: Circle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Switch trending source")
+                    }
+
                     Button {
-                        Task { await store.loadHomeTrendingIfNeeded(force: true) }
+                        Haptics.selection()
+                        showAllTrendingSheet = true
                     } label: {
-                        Image(systemName: "arrow.triangle.2.circlepath")
+                        Text("See all")
                             .font(.caption.weight(.bold))
                             .foregroundStyle(p.actionText)
-                            .padding(6)
-                            .background(p.surface2, in: Circle())
+                            .padding(.horizontal, 11)
+                            .padding(.vertical, 6)
+                            .background(p.actionSoft, in: Capsule())
                     }
                     .buttonStyle(.plain)
+                    .accessibilityIdentifier("home-trending-see-all-btn")
                 }
             }
 
-            if store.homeTrendingManga.isEmpty && !store.isLoadingHomeTrending {
+            if displayItems.isEmpty {
                 HStack {
                     Text("Pull trending titles from \(sourceTitle)")
                         .font(.caption)
@@ -501,32 +530,241 @@ public struct HomeView: View {
                 .padding(12)
                 .background(p.surface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
             } else {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 12) {
-                        ForEach(store.homeTrendingManga) { item in
-                            Button {
-                                store.openRemoteManga(item)
-                            } label: {
-                                VStack(alignment: .leading, spacing: 6) {
-                                    CoverView(manga: item, blurred: store.isBlurred(item))
-                                        .frame(width: 112, height: 168)
-                                    Text(item.title)
-                                        .font(.footnote.weight(.semibold))
-                                        .foregroundStyle(p.text)
-                                        .lineLimit(1)
-                                        .blur(radius: store.isBlurred(item) ? 5 : 0)
-                                    Text(item.status)
-                                        .font(.caption2)
-                                        .foregroundStyle(p.textMuted)
+                // #1 Spotlight Hero Card
+                if let first = displayItems.first {
+                    let firstBlurred = store.isBlurred(first)
+                    ZStack(alignment: .leading) {
+                        CoverView(manga: first, blurred: firstBlurred, cornerRadius: 0)
+                            .blur(radius: 18)
+                            .scaleEffect(1.15)
+                            .overlay(
+                                LinearGradient(
+                                    colors: [
+                                        Color.black.opacity(0.78),
+                                        Color.black.opacity(0.66),
+                                        Color.black.opacity(0.86)
+                                    ],
+                                    startPoint: .topLeading,
+                                    endPoint: .bottomTrailing
+                                )
+                            )
+
+                        HStack(spacing: 14) {
+                            ZStack(alignment: .topLeading) {
+                                CoverView(manga: first, blurred: firstBlurred, cornerRadius: 12)
+                                    .frame(width: 78, height: 114)
+                                    .shadow(color: .black.opacity(0.45), radius: 8, y: 4)
+
+                                HStack(spacing: 3) {
+                                    Image(systemName: "crown.fill")
+                                        .font(.system(size: 9, weight: .black))
+                                    Text("#1")
+                                        .font(.system(size: 11, weight: .black).monospacedDigit())
                                 }
-                                .frame(width: 112, alignment: .leading)
+                                .foregroundStyle(Color(hex: "#1A1200"))
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 3.5)
+                                .background(
+                                    LinearGradient(
+                                        colors: [Color(hex: "#FFD54F"), Color(hex: "#F59E0B")],
+                                        startPoint: .topLeading,
+                                        endPoint: .bottomTrailing
+                                    ),
+                                    in: Capsule()
+                                )
+                                .offset(x: -4, y: -4)
                             }
-                            .buttonStyle(.plain)
+
+                            VStack(alignment: .leading, spacing: 6) {
+                                Text("#1 TRENDING")
+                                    .font(.system(size: 10, weight: .heavy))
+                                    .tracking(0.8)
+                                    .foregroundStyle(Color(hex: "#FFD54F"))
+
+                                ExpandableMangaTitle(
+                                    title: first.title,
+                                    font: .headline.weight(.bold),
+                                    color: .white,
+                                    accentColor: Color(hex: "#FFD54F"),
+                                    collapsedLines: 2,
+                                    maxLength: 36,
+                                    blurred: firstBlurred
+                                )
+
+                                Text(first.author.isEmpty ? first.status : "\(first.author) · \(first.status)")
+                                    .font(.caption)
+                                    .foregroundStyle(Color.white.opacity(0.78))
+                                    .lineLimit(1)
+
+                                if !first.genres.isEmpty {
+                                    HStack(spacing: 6) {
+                                        ForEach(Array(first.genres.prefix(2)), id: \.self) { genre in
+                                            Text(genre)
+                                                .font(.caption2.weight(.semibold))
+                                                .foregroundStyle(Color.white.opacity(0.92))
+                                                .padding(.horizontal, 8)
+                                                .padding(.vertical, 3)
+                                                .background(Color.white.opacity(0.14), in: Capsule())
+                                                .lineLimit(1)
+                                        }
+                                    }
+                                }
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+
+                            Image(systemName: "chevron.right")
+                                .font(.caption.weight(.bold))
+                                .foregroundStyle(Color.white.opacity(0.7))
+                        }
+                        .padding(14)
+                    }
+                    .frame(maxWidth: .infinity, minHeight: 142)
+                    .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 22, style: .continuous)
+                            .strokeBorder(Color(hex: "#FFD54F").opacity(0.42), lineWidth: 1)
+                    )
+                    .contentShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+                    .onTapGesture {
+                        Haptics.selection()
+                        store.openRemoteManga(first)
+                    }
+                    .accessibilityIdentifier("home-trending-rank-1")
+                }
+
+                // #2 and #3 Side-by-Side Poster Cards
+                if displayItems.count >= 2 {
+                    HStack(spacing: 12) {
+                        trendingPodiumPosterCard(displayItems[1], rank: 2, palette: p)
+
+                        if displayItems.count >= 3 {
+                            trendingPodiumPosterCard(displayItems[2], rank: 3, palette: p)
+                        } else {
+                            Color.clear
+                                .frame(maxWidth: .infinity, height: 186)
                         }
                     }
                 }
+
+                // View Rest Bar
+                Button {
+                    Haptics.selection()
+                    showAllTrendingSheet = true
+                } label: {
+                    HStack(spacing: 10) {
+                        if displayItems.count > 3 {
+                            HStack(spacing: -8) {
+                                ForEach(Array(displayItems.dropFirst(3).prefix(3))) { item in
+                                    CoverView(manga: item, blurred: store.isBlurred(item), cornerRadius: 5)
+                                        .frame(width: 24, height: 34)
+                                        .overlay(
+                                            RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                                .strokeBorder(p.surface, lineWidth: 1.5)
+                                        )
+                                }
+                            }
+                        } else {
+                            Image(systemName: "flame.fill")
+                                .font(.caption.weight(.bold))
+                                .foregroundStyle(p.actionText)
+                                .frame(width: 28, height: 28)
+                                .background(p.actionSoft, in: Circle())
+                        }
+
+                        Text(
+                            displayItems.count > 3
+                                ? "View \(displayItems.count - 3) more trending titles"
+                                : "View all \(displayItems.count) trending titles"
+                        )
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(p.text)
+
+                        Spacer()
+
+                        Image(systemName: "chevron.right")
+                            .font(.caption.weight(.bold))
+                            .foregroundStyle(p.actionText)
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 10)
+                    .background(p.surface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 16, style: .continuous)
+                            .strokeBorder(p.cardRim, lineWidth: 1)
+                    )
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("home-trending-view-more-btn")
             }
         }
+    }
+
+    private func trendingPodiumPosterCard(_ item: MangaRecord, rank: Int, palette p: GenesisPalette) -> some View {
+        let blurred = store.isBlurred(item)
+        let rimColor = rank == 2
+            ? Color(hex: "#CBD5E1").opacity(0.35)
+            : Color(hex: "#FB923C").opacity(0.35)
+
+        return Button {
+            Haptics.selection()
+            store.openRemoteManga(item)
+        } label: {
+            ZStack(alignment: .bottomLeading) {
+                CoverView(manga: item, blurred: blurred, cornerRadius: 18)
+
+                LinearGradient(
+                    colors: [
+                        Color.clear,
+                        Color.black.opacity(0.25),
+                        Color.black.opacity(0.88)
+                    ],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(TitleTruncation.collapsedPreview(item.title, maxLength: 30))
+                        .font(.subheadline.weight(.bold))
+                        .foregroundStyle(.white)
+                        .lineLimit(2)
+                        .multilineTextAlignment(.leading)
+                        .blur(radius: blurred ? 5 : 0)
+
+                    Text(item.status)
+                        .font(.caption2.weight(.medium))
+                        .foregroundStyle(Color.white.opacity(0.78))
+                        .lineLimit(1)
+                }
+                .padding(12)
+            }
+            .frame(maxWidth: .infinity)
+            .frame(height: 186)
+            .overlay(alignment: .topLeading) {
+                Text("#\(rank)")
+                    .font(.caption.weight(.black).monospacedDigit())
+                    .foregroundStyle(rank == 2 ? Color(hex: "#111827") : Color.white)
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 4)
+                    .background(
+                        LinearGradient(
+                            colors: rank == 2
+                                ? [Color(hex: "#E5E7EB"), Color(hex: "#9CA3AF")]
+                                : [Color(hex: "#FDBA74"), Color(hex: "#C2410C")],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        ),
+                        in: Capsule()
+                    )
+                    .padding(10)
+            }
+            .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .strokeBorder(rimColor, lineWidth: 1)
+            )
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("home-trending-rank-\(rank)")
     }
 
     private func shelfSection(

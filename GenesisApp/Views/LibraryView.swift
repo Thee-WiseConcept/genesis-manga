@@ -317,11 +317,15 @@ public struct LibraryView: View {
             .buttonStyle(.plain)
 
             VStack(alignment: .leading, spacing: 4) {
-                Text(item.title)
-                    .font(.headline.weight(.semibold))
-                    .foregroundStyle(p.text)
-                    .lineLimit(2)
-                    .blur(radius: blurred ? 5 : 0)
+                ExpandableMangaTitle(
+                    title: item.title,
+                    font: .headline.weight(.semibold),
+                    color: p.text,
+                    accentColor: p.actionText,
+                    collapsedLines: 2,
+                    maxLength: 32,
+                    blurred: blurred
+                )
 
                 Text(item.author)
                     .font(.caption)

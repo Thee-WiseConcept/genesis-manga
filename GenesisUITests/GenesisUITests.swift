@@ -114,6 +114,7 @@ final class GenesisUITests: XCTestCase {
         XCTAssertTrue(firstCard.waitForExistence(timeout: 4), "Ashen Crown library card should appear")
         firstCard.tap()
 
+        XCTAssertTrue(app.descendants(matching: .any)["detail-manga-title"].firstMatch.waitForExistence(timeout: 4), "Manga detail title should render")
         XCTAssertTrue(app.descendants(matching: .any)["detail-source-badge"].firstMatch.waitForExistence(timeout: 4), "Manga detail header should show source badge")
         XCTAssertTrue(app.buttons["detail-open-browser-btn"].firstMatch.waitForExistence(timeout: 4), "Manga detail header should show browser link button")
         XCTAssertTrue(app.descendants(matching: .any)["detail-download-menu-btn"].firstMatch.waitForExistence(timeout: 4), "Manga detail header should show offline download menu")
@@ -257,6 +258,18 @@ final class GenesisUITests: XCTestCase {
         XCTAssertTrue(updatesBtn.waitForExistence(timeout: 5))
         updatesBtn.tap()
         XCTAssertTrue(app.buttons["updates-check-now-btn"].firstMatch.waitForExistence(timeout: 4))
+        app.buttons["Done"].firstMatch.tap()
+
+        // Home Trending Top 1-2-3 Podium & "See all" sheet
+        let trendingSeeAll = app.buttons["home-trending-see-all-btn"].firstMatch
+        for _ in 0..<3 {
+            if trendingSeeAll.exists && trendingSeeAll.isHittable { break }
+            app.swipeUp()
+        }
+        XCTAssertTrue(trendingSeeAll.waitForExistence(timeout: 4), "Trending See all button should exist on Home")
+        XCTAssertTrue(app.descendants(matching: .any)["home-trending-rank-1"].firstMatch.waitForExistence(timeout: 4), "Top 1 Trending hero card should render")
+        trendingSeeAll.tap()
+        XCTAssertTrue(app.descendants(matching: .any)["trending-all-list"].firstMatch.waitForExistence(timeout: 4), "Trending full list sheet should open")
         app.buttons["Done"].firstMatch.tap()
 
         // Settings -> Storage offline stats + auto-delete toggle
