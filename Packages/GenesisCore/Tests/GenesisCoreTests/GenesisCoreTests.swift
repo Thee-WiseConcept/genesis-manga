@@ -733,4 +733,39 @@ struct GenesisCoreTests {
         #expect(arr.count == 3)
         #expect(firstURL == "https://img.mk/1.jpg")
     }
+
+    @Test("Batch mark chapters read/unread updates manga readChapters count")
+    func testBatchChapterReadToggleUpdatesMangaCount() throws {
+        let db = try DatabaseManager.inMemory()
+        let m = MangaRecord(
+            id: "batch-read-manga",
+            sourceId: "src-mangadex",
+            sourceName: "MangaDex",
+            url: "u",
+            title: "Batch Test",
+            totalChapters: 3,
+            readChapters: 0
+        )
+        let chs = (1...3).map { n in
+            ChapterRecord(
+                id: "batch-ch-\(n)",
+                mangaId: "batch-read-manga",
+                url: "u-\(n)",
+                name: "Chapter \(n)",
+                chapterNumber: Double(n),
+                isRead: false
+            )
+        }
+        try db.upsertManga(m, chapters: chs)
+
+        try db.setChaptersRead(mangaId: "batch-read-manga", chapterIds: ["batch-ch-1", "batch-ch-2"], isRead: true)
+        let afterRead = try db.fetchAllManga().first(where: { $0.id == "batch-read-manga" })
+        let readCountAfterMark = afterRead?.readChapters ?? -1
+        #expect(readCountAfterMark == 2)
+
+        try db.setChaptersRead(mangaId: "batch-read-manga", chapterIds: ["batch-ch-1"], isRead: false)
+        let afterUnread = try db.fetchAllManga().first(where: { $0.id == "batch-read-manga" })
+        let readCountAfterUnmark = afterUnread?.readChapters ?? -1
+        #expect(readCountAfterUnmark == 1)
+    }
 }

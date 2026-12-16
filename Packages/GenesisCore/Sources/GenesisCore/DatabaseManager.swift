@@ -711,6 +711,32 @@ public final class DatabaseManager: Sendable {
         }
     }
 
+    public func setChaptersRead(mangaId: String, chapterIds: [String], isRead: Bool) throws {
+        guard !chapterIds.isEmpty else { return }
+        let now = Date()
+        try dbQueue.write { db in
+            let targets = try ChapterRecord
+                .filter(Column("mangaId") == mangaId && chapterIds.contains(Column("id")))
+                .fetchAll(db)
+            for var ch in targets {
+                ch.isRead = isRead
+                ch.lastReadAt = isRead ? now : nil
+                ch.lastPageRead = isRead ? max(1, ch.pageCount) : 1
+                try ch.update(db)
+            }
+            let readCount = try ChapterRecord
+                .filter(Column("mangaId") == mangaId && Column("isRead") == true)
+                .fetchCount(db)
+            if var manga = try MangaRecord.fetchOne(db, key: mangaId) {
+                manga.readChapters = readCount
+                if isRead {
+                    manga.lastReadAt = now
+                }
+                try manga.update(db)
+            }
+        }
+    }
+
     public func setSourceInstalled(id: String, installed: Bool) throws {
         try dbQueue.write { db in
             try db.execute(

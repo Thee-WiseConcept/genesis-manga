@@ -15,7 +15,7 @@ public struct SettingsView: View {
     @State private var serverRuntime = "OPDS"
 
     private enum SettingsSheet: String, Identifiable {
-        case appearance, reader, storage, sync, servers, tracking, privacy, backup, about
+        case appearance, reader, library, storage, sync, servers, tracking, privacy, backup, about
         var id: String { rawValue }
     }
 
@@ -43,6 +43,11 @@ public struct SettingsView: View {
                         activeSheet = .reader
                     }
                     .accessibilityIdentifier("settings-reader-row")
+                    Divider().overlay(p.cardRim)
+                    settingsRow(icon: "books.vertical", title: "Library", value: store.defaultLibraryCategory, palette: p) {
+                        activeSheet = .library
+                    }
+                    .accessibilityIdentifier("settings-library-row")
                     Divider().overlay(p.cardRim)
                     settingsRow(icon: "globe", title: "Sources", value: "\(installedCount) repos", palette: p) {
                         store.browseSubTab = "sources"
@@ -190,6 +195,17 @@ public struct SettingsView: View {
                             }
                         }
                         Toggle("Haptic Feedback", isOn: $bindableStore.hapticsEnabled)
+                    }
+
+                case .library:
+                    Section("Default Category on Open") {
+                        Picker("Default Category", selection: $bindableStore.defaultLibraryCategory) {
+                            Text("All").tag("All")
+                            ForEach(store.categories) { cat in
+                                Text(cat.name).tag(cat.name)
+                            }
+                        }
+                        .accessibilityIdentifier("settings-default-category-picker")
                     }
 
                 case .privacy:

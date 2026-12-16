@@ -14,6 +14,7 @@ public struct LibraryView: View {
     @State private var showSortSheet = false
     @State private var assignManga: MangaRecord?
     @State private var newCategoryName = ""
+    @State private var didApplyDefaultCategory = false
 
     public init() {}
 
@@ -70,8 +71,19 @@ public struct LibraryView: View {
                                 store.detailManga = item
                             } label: {
                                 VStack(alignment: .leading, spacing: 5) {
-                                    CoverView(manga: item, blurred: store.isBlurred(item))
-                                        .aspectRatio(2 / 3, contentMode: .fit)
+                                    ZStack(alignment: .topTrailing) {
+                                        CoverView(manga: item, blurred: store.isBlurred(item))
+                                            .aspectRatio(2 / 3, contentMode: .fit)
+                                        if item.unreadCount > 0 {
+                                            Text("+\(item.unreadCount)")
+                                                .font(.caption2.weight(.bold).monospacedDigit())
+                                                .foregroundStyle(p.onAction)
+                                                .padding(.horizontal, 6)
+                                                .padding(.vertical, 2.5)
+                                                .background(p.action, in: Capsule())
+                                                .padding(6)
+                                        }
+                                    }
                                     Text(item.title)
                                         .font(.caption.weight(.semibold))
                                         .foregroundStyle(p.text)
@@ -111,6 +123,24 @@ public struct LibraryView: View {
         .sheet(item: $assignManga) { item in
             CategoryAssignSheet(manga: item)
                 .presentationDetents([.medium, .large])
+        }
+        .onAppear {
+            if !didApplyDefaultCategory {
+                didApplyDefaultCategory = true
+                applyDefaultCategoryPreference()
+            }
+        }
+        .onChange(of: store.defaultLibraryCategory) { _, _ in
+            applyDefaultCategoryPreference()
+        }
+    }
+
+    private func applyDefaultCategoryPreference() {
+        let pref = store.defaultLibraryCategory
+        if pref == "All" || store.categories.contains(where: { $0.name == pref }) {
+            selectedCategoryName = pref
+        } else {
+            selectedCategoryName = "All"
         }
     }
 
@@ -251,8 +281,19 @@ public struct LibraryView: View {
             Button {
                 store.detailManga = item
             } label: {
-                CoverView(manga: item, blurred: blurred, cornerRadius: 10)
-                    .frame(width: 72, height: 108)
+                ZStack(alignment: .topTrailing) {
+                    CoverView(manga: item, blurred: blurred, cornerRadius: 10)
+                        .frame(width: 72, height: 108)
+                    if item.unreadCount > 0 {
+                        Text("+\(item.unreadCount)")
+                            .font(.caption2.weight(.bold).monospacedDigit())
+                            .foregroundStyle(p.onAction)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2.5)
+                            .background(p.action, in: Capsule())
+                            .padding(4)
+                    }
+                }
             }
             .buttonStyle(.plain)
 

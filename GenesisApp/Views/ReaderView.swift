@@ -24,12 +24,48 @@ public struct ReaderView: View {
     @State private var safariItem: WebURLItem?
     @State private var webVerificationRequest: WebVerificationRequest?
     @State private var scrollDrivenByAppear = false
+    @State private var pendingLandOnLastPage = false
+    @State private var caughtUpVariant = Int.random(in: 0..<4)
 
     public init(manga: MangaRecord) {
         self.manga = manga
         self._currentPage = State(initialValue: max(1, manga.currentPage))
         self._currentChapterNumber = State(initialValue: manga.currentChapterNumber)
         self._totalPages = State(initialValue: max(1, manga.totalPages))
+    }
+
+    private var sortedChapterNumbers: [Double] {
+        let fetched = store.chapters(for: manga.id).map(\.chapterNumber)
+        let unique = Array(Set(fetched)).sorted()
+        if !unique.isEmpty { return unique }
+        let maxCh = max(1, manga.totalChapters)
+        return (1...maxCh).map(Double.init)
+    }
+
+    private var currentChapterIndex: Int? {
+        sortedChapterNumbers.firstIndex(where: { abs($0 - currentChapterNumber) < 0.001 })
+    }
+
+    private var hasPreviousChapter: Bool {
+        if let idx = currentChapterIndex {
+            return idx > 0
+        }
+        return currentChapterNumber > 1
+    }
+
+    private var hasNextChapter: Bool {
+        if let idx = currentChapterIndex {
+            return idx + 1 < sortedChapterNumbers.count
+        }
+        return currentChapterNumber < Double(max(1, manga.totalChapters))
+    }
+
+    private var minPagerPage: Int {
+        hasPreviousChapter ? 0 : 1
+    }
+
+    private var maxPagerPage: Int {
+        max(1, totalPages) + 1
     }
 
     private var backgroundColor: Color {
@@ -119,9 +155,38 @@ public struct ReaderView: View {
             offlineImageURLs = []
             failedPages = []
             cachedPageImages = [:]
+            if !cbzImagePaths.isEmpty || !store.isLiveManga(manga) {
+                if pendingLandOnLastPage {
+                    currentPage = max(1, totalPages)
+                    pendingLandOnLastPage = false
+                }
+            }
             Task { await loadRemoteChapterIfNeeded() }
         }
         .onChange(of: currentPage) { _, newPage in
+            if newPage < 1 {
+                if hasPreviousChapter {
+                    stepChapter(delta: -1, landOnLastPage: true)
+                } else {
+                    currentPage = 1
+                }
+                return
+            }
+            if newPage > totalPages {
+                store.saveReaderProgress(
+                    mangaId: manga.id,
+                    chapterNumber: currentChapterNumber,
+                    page: totalPages,
+                    totalPages: totalPages
+                )
+                if hasNextChapter {
+                    stepChapter(delta: 1, landOnLastPage: false)
+                } else {
+                    caughtUpVariant = Int.random(in: 0..<4)
+                    Haptics.success()
+                }
+                return
+            }
             Haptics.pageTurn()
             preloadCBZNeighbors(around: newPage)
             preloadRemoteNeighbors(around: newPage)
@@ -165,6 +230,36 @@ public struct ReaderView: View {
                                     }
                                 }
                         }
+
+                        if hasNextChapter {
+                            Button {
+                                stepChapter(delta: 1, landOnLastPage: false)
+                            } label: {
+                                VStack(spacing: 8) {
+                                    Text("End of Chapter \(Int(currentChapterNumber))")
+                                        .font(.caption)
+                                        .foregroundStyle(.white.opacity(0.65))
+                                    Label("Continue to Next Chapter", systemImage: "arrow.right.circle.fill")
+                                        .font(.headline.weight(.bold))
+                                        .foregroundStyle(.black)
+                                        .padding(.horizontal, 20)
+                                        .padding(.vertical, 12)
+                                        .background(.white, in: Capsule())
+                                }
+                                .frame(width: size.width, height: 180)
+                                .background(Color.black)
+                            }
+                            .buttonStyle(.plain)
+                        } else {
+                            CaughtUpPixelArtView(
+                                mangaTitle: manga.title,
+                                chapterNumber: currentChapterNumber,
+                                variant: caughtUpVariant,
+                                accentColor: store.palette.action,
+                                onBackToManga: { dismiss() }
+                            )
+                            .frame(width: size.width, height: max(size.height * 0.78, 460))
+                        }
                     }
                 }
                 .onTapGesture {
@@ -186,32 +281,37 @@ public struct ReaderView: View {
         } else if store.readerTransitionStyle == .pageCurl {
             PageCurlPagerView(
                 currentPage: $currentPage,
-                totalPages: max(1, totalPages),
+                minPage: minPagerPage,
+                totalPages: maxPagerPage,
                 isRightToLeft: store.readerMode.isRightToLeft,
                 allowsSwipe: store.readerNavigationMode.allowsSwipe,
                 contentVersion: cachedPageImages.count + (totalPages * 100) + (failedPages.count * 10) + (offlineImageURLs.count * 50) + (isLoadingRemote ? 1000 : 0) + (remoteError != nil ? 2000 : 0),
                 backgroundColor: uiBackgroundColor,
                 onTap: { pt, width in handlePageTap(at: pt, width: width) }
             ) { page in
-                pageView(pageNumber: page)
+                pageOrBoundaryView(pageNumber: page)
                     .onAppear {
-                        preloadCBZPage(number: page)
-                        preloadRemotePage(number: page)
+                        if page >= 1 && page <= totalPages {
+                            preloadCBZPage(number: page)
+                            preloadRemotePage(number: page)
+                        }
                     }
             }
             .id("\(manga.id)-\(Int(currentChapterNumber))-\(store.readerMode.isRightToLeft)")
         } else if store.readerTransitionStyle == .slide && store.readerNavigationMode.allowsSwipe {
             TabView(selection: $currentPage) {
-                ForEach(1...max(1, totalPages), id: \.self) { page in
-                    pageView(pageNumber: page)
+                ForEach(minPagerPage...maxPagerPage, id: \.self) { page in
+                    pageOrBoundaryView(pageNumber: page)
                         .contentShape(Rectangle())
                         .onTapGesture(coordinateSpace: .named("readerCanvas")) { location in
                             handlePageTap(at: location, width: size.width)
                         }
                         .tag(page)
                         .onAppear {
-                            preloadCBZPage(number: page)
-                            preloadRemotePage(number: page)
+                            if page >= 1 && page <= totalPages {
+                                preloadCBZPage(number: page)
+                                preloadRemotePage(number: page)
+                            }
                         }
                 }
             }
@@ -219,7 +319,7 @@ public struct ReaderView: View {
             .environment(\.layoutDirection, store.readerMode.isRightToLeft ? .rightToLeft : .leftToRight)
         } else {
             // Instant transition or Tap-Only mode locks animated swipe transitions
-            pageView(pageNumber: currentPage)
+            pageOrBoundaryView(pageNumber: currentPage)
                 .contentShape(Rectangle())
                 .onTapGesture(coordinateSpace: .named("readerCanvas")) { location in
                     handlePageTap(at: location, width: size.width)
@@ -232,14 +332,44 @@ public struct ReaderView: View {
                             else { return }
                             let swipedRight = value.translation.width > 0
                             let delta = store.readerMode.isRightToLeft ? (swipedRight ? 1 : -1) : (swipedRight ? -1 : 1)
-                            let next = currentPage + delta
-                            if next >= 1 && next <= totalPages {
-                                currentPage = next
-                            } else {
-                                stepChapter(delta: delta > 0 ? 1 : -1)
-                            }
+                            stepPage(delta: delta)
                         }
                 )
+        }
+    }
+
+    @ViewBuilder
+    private func pageOrBoundaryView(pageNumber: Int) -> some View {
+        if pageNumber < 1 {
+            ZStack {
+                Color.black
+                ProgressView()
+                    .progressViewStyle(.circular)
+                    .tint(.white)
+                    .controlSize(.large)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else if pageNumber > totalPages {
+            if hasNextChapter {
+                ZStack {
+                    Color.black
+                    ProgressView()
+                        .progressViewStyle(.circular)
+                        .tint(.white)
+                        .controlSize(.large)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                CaughtUpPixelArtView(
+                    mangaTitle: manga.title,
+                    chapterNumber: currentChapterNumber,
+                    variant: caughtUpVariant,
+                    accentColor: store.palette.action,
+                    onBackToManga: { dismiss() }
+                )
+            }
+        } else {
+            pageView(pageNumber: pageNumber)
         }
     }
 
@@ -424,7 +554,7 @@ public struct ReaderView: View {
 
                 Spacer()
 
-                Text("Auto-saved p.\(currentPage)")
+                Text(currentPage > totalPages ? "All Caught Up" : "Auto-saved p.\(currentPage)")
                     .font(.caption2.weight(.semibold).monospacedDigit())
                     .foregroundStyle(.white.opacity(0.85))
                     .padding(.horizontal, 10)
@@ -452,7 +582,7 @@ public struct ReaderView: View {
             // Minimalist Page Scrubber
             HStack(spacing: 10) {
                 Button {
-                    stepChapter(delta: -1)
+                    stepChapter(delta: -1, landOnLastPage: false)
                 } label: {
                     Image(systemName: "chevron.left")
                         .font(.subheadline.weight(.semibold))
@@ -462,14 +592,14 @@ public struct ReaderView: View {
                 }
 
                 HStack(spacing: 10) {
-                    Text("\(currentPage)")
+                    Text("\(max(1, min(totalPages, currentPage)))")
                         .font(.caption.weight(.bold).monospacedDigit())
                         .foregroundStyle(.white)
                         .frame(width: 24)
 
                     Slider(
                         value: Binding(
-                            get: { Double(currentPage) },
+                            get: { Double(max(1, min(totalPages, currentPage))) },
                             set: { currentPage = max(1, min(totalPages, Int($0.rounded()))) }
                         ),
                         in: 1...Double(max(2, totalPages)),
@@ -813,16 +943,32 @@ public struct ReaderView: View {
                 currentPage = next
             }
         } else if next > totalPages {
-            stepChapter(delta: 1)
+            if hasNextChapter {
+                stepChapter(delta: 1, landOnLastPage: false)
+            } else {
+                caughtUpVariant = Int.random(in: 0..<4)
+                withAnimation(.easeInOut(duration: 0.2)) {
+                    currentPage = totalPages + 1
+                }
+            }
         } else if next < 1 {
-            stepChapter(delta: -1)
+            if hasPreviousChapter {
+                stepChapter(delta: -1, landOnLastPage: true)
+            }
         }
     }
 
-    private func stepChapter(delta: Int) {
-        let chNums = store.chapters(for: manga.id)
-            .map(\.chapterNumber)
-            .sorted()
+    private func stepChapter(delta: Int, landOnLastPage: Bool = false) {
+        let chNums = sortedChapterNumbers
+        if delta > 0 && !hasNextChapter {
+            caughtUpVariant = Int.random(in: 0..<4)
+            currentPage = totalPages + 1
+            return
+        }
+        if delta < 0 && !hasPreviousChapter {
+            return
+        }
+
         let nextCh: Double
         if !chNums.isEmpty,
            let curIdx = chNums.firstIndex(where: { abs($0 - currentChapterNumber) < 0.001 }) {
@@ -831,10 +977,22 @@ public struct ReaderView: View {
         } else {
             nextCh = max(1, min(Double(max(1, manga.totalChapters)), currentChapterNumber + Double(delta)))
         }
+
+        pendingLandOnLastPage = landOnLastPage && store.isLiveManga(manga) && cbzImagePaths.isEmpty
         currentChapterNumber = nextCh
-        currentPage = 1
+        if cbzImagePaths.isEmpty && store.isLiveManga(manga) {
+            isLoadingRemote = true
+            currentPage = 1
+        } else {
+            currentPage = landOnLastPage ? max(1, totalPages) : 1
+        }
         Haptics.chapterTurn()
-        store.saveReaderProgress(mangaId: manga.id, chapterNumber: currentChapterNumber, page: 1, totalPages: totalPages)
+        store.saveReaderProgress(
+            mangaId: manga.id,
+            chapterNumber: currentChapterNumber,
+            page: currentPage,
+            totalPages: totalPages
+        )
     }
 
     private func applyOrientationPreference(_ rot: ReaderRotation) {
@@ -890,13 +1048,21 @@ public struct ReaderView: View {
             if !localURLs.isEmpty {
                 offlineImageURLs = localURLs
                 totalPages = localURLs.count
-                if currentPage > totalPages { currentPage = 1 }
+                if pendingLandOnLastPage {
+                    currentPage = totalPages
+                    pendingLandOnLastPage = false
+                } else if currentPage > totalPages || currentPage < 1 {
+                    currentPage = 1
+                }
                 preloadRemoteNeighbors(around: currentPage)
                 return
             }
         }
 
-        guard store.isLiveManga(manga) else { return }
+        guard store.isLiveManga(manga) else {
+            pendingLandOnLastPage = false
+            return
+        }
         isLoadingRemote = true
         remoteError = nil
         do {
@@ -907,9 +1073,15 @@ public struct ReaderView: View {
             remotePages = pages
             if !pages.isEmpty {
                 totalPages = pages.count
-                if currentPage > totalPages { currentPage = 1 }
+                if pendingLandOnLastPage {
+                    currentPage = totalPages
+                    pendingLandOnLastPage = false
+                } else if currentPage > totalPages || currentPage < 1 {
+                    currentPage = 1
+                }
                 preloadRemoteNeighbors(around: currentPage)
             } else {
+                pendingLandOnLastPage = false
                 remoteError = "No pages returned for this chapter."
             }
             isLoadingRemote = false

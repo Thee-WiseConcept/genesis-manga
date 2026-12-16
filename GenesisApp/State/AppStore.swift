@@ -84,6 +84,9 @@ public final class AppStore {
     public var trackerAutoSync: Bool {
         didSet { UserDefaults.standard.set(trackerAutoSync, forKey: "genesis.trackerAutoSync") }
     }
+    public var defaultLibraryCategory: String {
+        didSet { UserDefaults.standard.set(defaultLibraryCategory, forKey: "genesis.defaultLibraryCategory") }
+    }
     public var readerCropBorders: Bool = false
     public var readerAutoScroll: Bool = false
 
@@ -119,8 +122,10 @@ public final class AppStore {
     public var isCheckingSourceUpdates: Bool = false
     public var downloadingChapterProgress: [String: Double] = [:]
     public var homeTrendingManga: [MangaRecord] = []
+    public var homeTrendingSourceName: String = ""
     public var isLoadingHomeTrending: Bool = false
     private var homeTrendingSourceId: String?
+    private let lastTrendingSourceKey = "genesis.lastTrendingSourceId"
     public var browseCurrentPage: Int = 1
     public var canLoadMoreBrowse: Bool = true
     public var isLoadingMoreLiveFeed: Bool = false
@@ -201,6 +206,7 @@ public final class AppStore {
         } else {
             self.trackerAutoSync = true
         }
+        self.defaultLibraryCategory = UserDefaults.standard.string(forKey: "genesis.defaultLibraryCategory") ?? "All"
 
         loadAll()
 
@@ -661,15 +667,48 @@ public final class AppStore {
         showToast("Cleared offline chapters for \(manga.title)")
     }
 
+    public func setChaptersRead(mangaId: String, chapterIds: [String], isRead: Bool) {
+        guard !chapterIds.isEmpty else { return }
+        do {
+            try db.setChaptersRead(mangaId: mangaId, chapterIds: chapterIds, isRead: isRead)
+            loadAll()
+            Haptics.success()
+            showToast("Marked \(chapterIds.count) chapter(s) as \(isRead ? "read" : "unread")")
+        } catch {
+            showToast("Failed to update chapters.")
+        }
+    }
+
+    public func selectNextTrendingSource() -> SourceConfigRecord? {
+        let eligible = sources
+            .filter { $0.isInstalled && !$0.isNSFW && sourceEngine.canFetchLive(source: $0) }
+            .sorted { $0.id < $1.id }
+        guard !eligible.isEmpty else { return nil }
+
+        let lastId = UserDefaults.standard.string(forKey: lastTrendingSourceKey)
+        let nextIndex: Int
+        if let lastId, let idx = eligible.firstIndex(where: { $0.id == lastId }) {
+            nextIndex = (idx + 1) % eligible.count
+        } else {
+            nextIndex = 0
+        }
+        let chosen = eligible[nextIndex]
+        UserDefaults.standard.set(chosen.id, forKey: lastTrendingSourceKey)
+        return chosen
+    }
+
     public func loadHomeTrendingIfNeeded(force: Bool = false) async {
-        guard let src = mainSource, sourceEngine.canFetchLive(source: src) else {
+        if !force && homeTrendingSourceId != nil && !homeTrendingManga.isEmpty {
+            return
+        }
+        guard let src = selectNextTrendingSource() else {
             homeTrendingManga = []
             homeTrendingSourceId = nil
+            homeTrendingSourceName = ""
             return
         }
-        if !force && homeTrendingSourceId == src.id && !homeTrendingManga.isEmpty {
-            return
-        }
+        homeTrendingSourceId = src.id
+        homeTrendingSourceName = src.name
         isLoadingHomeTrending = true
         defer { isLoadingHomeTrending = false }
         do {
@@ -679,7 +718,7 @@ public final class AppStore {
                     query: "",
                     page: 1,
                     sort: .popular,
-                    includeNSFW: nsfwMode != .hide
+                    includeNSFW: false
                 )
             )
             let byID = Dictionary(uniqueKeysWithValues: allManga.map { ($0.id, $0) })
@@ -687,9 +726,8 @@ public final class AppStore {
                 let candidateID = "\(summary.sourceId)::\(summary.id)"
                 return byID[candidateID] ?? summary.toMangaRecord(inLibrary: false)
             }
-            homeTrendingSourceId = src.id
         } catch {
-            // Leave homeTrendingManga empty silently if offline
+            homeTrendingManga = []
         }
     }
 

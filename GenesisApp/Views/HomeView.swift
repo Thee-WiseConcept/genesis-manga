@@ -65,9 +65,7 @@ public struct HomeView: View {
                         )
                     }
 
-                    if let favSrc = store.mainSource, store.sourceEngine.canFetchLive(source: favSrc) {
-                        trendingFromFavoriteSection(source: favSrc, palette: p)
-                    }
+                    trendingSection(palette: p)
 
                     if !staleList.isEmpty {
                         shelfSection(
@@ -84,7 +82,7 @@ public struct HomeView: View {
             .padding(.bottom, 108)
         }
         .ignoresSafeArea(edges: .top)
-        .task(id: store.mainSource?.id) {
+        .task {
             await store.loadHomeTrendingIfNeeded()
         }
     }
@@ -445,10 +443,11 @@ public struct HomeView: View {
         .frame(height: 102)
     }
 
-    private func trendingFromFavoriteSection(source: SourceConfigRecord, palette p: GenesisPalette) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
+    private func trendingSection(palette p: GenesisPalette) -> some View {
+        let sourceTitle = store.homeTrendingSourceName.isEmpty ? "Live Sources" : store.homeTrendingSourceName
+        return VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Text("Trending on \(source.name)")
+                Text("Trending on \(sourceTitle)")
                     .font(.title3.weight(.bold))
                     .foregroundStyle(p.text)
                 Spacer()
@@ -458,12 +457,22 @@ public struct HomeView: View {
                     Text("\(store.homeTrendingManga.count) titles")
                         .font(.caption.weight(.semibold).monospacedDigit())
                         .foregroundStyle(p.textMuted)
+                    Button {
+                        Task { await store.loadHomeTrendingIfNeeded(force: true) }
+                    } label: {
+                        Image(systemName: "arrow.triangle.2.circlepath")
+                            .font(.caption.weight(.bold))
+                            .foregroundStyle(p.actionText)
+                            .padding(6)
+                            .background(p.surface2, in: Circle())
+                    }
+                    .buttonStyle(.plain)
                 }
             }
 
             if store.homeTrendingManga.isEmpty && !store.isLoadingHomeTrending {
                 HStack {
-                    Text("Pull trending titles from \(source.name)")
+                    Text("Pull trending titles from \(sourceTitle)")
                         .font(.caption)
                         .foregroundStyle(p.textMuted)
                     Spacer()

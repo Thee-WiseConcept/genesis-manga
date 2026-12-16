@@ -51,6 +51,14 @@ final class GenesisUITests: XCTestCase {
         XCTAssertTrue(defaultCurlEl.waitForExistence(timeout: 4), "Reader should default to Page Curl transition")
         app.buttons["Done"].firstMatch.tap()
 
+        // Default Library Category setting check
+        let libraryRow = app.descendants(matching: .any)["settings-library-row"].firstMatch
+        XCTAssertTrue(libraryRow.waitForExistence(timeout: 4), "Library settings row should exist")
+        libraryRow.tap()
+        XCTAssertTrue(app.navigationBars["Library"].waitForExistence(timeout: 4), "Library settings sheet should open")
+        XCTAssertTrue(app.descendants(matching: .any)["settings-default-category-picker"].firstMatch.waitForExistence(timeout: 4))
+        app.buttons["Done"].firstMatch.tap()
+
         // QA-03 & QA-04: Browse Sources -> Add Custom Repo -> Search Tabs
         app.buttons["tab-browse"].tap()
         let sourcesSeg = app.buttons["browse-sources-tab"]
@@ -108,6 +116,7 @@ final class GenesisUITests: XCTestCase {
         XCTAssertTrue(app.descendants(matching: .any)["detail-source-badge"].firstMatch.waitForExistence(timeout: 4), "Manga detail header should show source badge")
         XCTAssertTrue(app.buttons["detail-open-browser-btn"].firstMatch.waitForExistence(timeout: 4), "Manga detail header should show browser link button")
         XCTAssertTrue(app.descendants(matching: .any)["detail-download-menu-btn"].firstMatch.waitForExistence(timeout: 4), "Manga detail header should show offline download menu")
+        XCTAssertTrue(app.descendants(matching: .any)["detail-progress-bar"].firstMatch.waitForExistence(timeout: 4), "Completed chapter progress bar should render on MangaDetailView")
 
         let detailCatsBtn = app.buttons["detail-categories-btn"]
         XCTAssertTrue(detailCatsBtn.waitForExistence(timeout: 4))

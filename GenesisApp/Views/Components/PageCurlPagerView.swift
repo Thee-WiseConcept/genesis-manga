@@ -4,6 +4,7 @@ import UIKit
 @MainActor
 public struct PageCurlPagerView<PageContent: View>: UIViewControllerRepresentable {
     @Binding public var currentPage: Int
+    public let minPage: Int
     public let totalPages: Int
     public let isRightToLeft: Bool
     public let allowsSwipe: Bool
@@ -14,6 +15,7 @@ public struct PageCurlPagerView<PageContent: View>: UIViewControllerRepresentabl
 
     public init(
         currentPage: Binding<Int>,
+        minPage: Int = 1,
         totalPages: Int,
         isRightToLeft: Bool,
         allowsSwipe: Bool,
@@ -23,7 +25,8 @@ public struct PageCurlPagerView<PageContent: View>: UIViewControllerRepresentabl
         @ViewBuilder content: @escaping (Int) -> PageContent
     ) {
         self._currentPage = currentPage
-        self.totalPages = max(1, totalPages)
+        self.minPage = minPage
+        self.totalPages = max(minPage, totalPages)
         self.isRightToLeft = isRightToLeft
         self.allowsSwipe = allowsSwipe
         self.contentVersion = contentVersion
@@ -34,6 +37,7 @@ public struct PageCurlPagerView<PageContent: View>: UIViewControllerRepresentabl
 
     public func makeCoordinator() -> PageCurlCoordinator {
         PageCurlCoordinator(
+            minPage: minPage,
             totalPages: totalPages,
             isRightToLeft: isRightToLeft,
             renderPage: { page in AnyView(content(page)) },
@@ -73,8 +77,9 @@ public struct PageCurlPagerView<PageContent: View>: UIViewControllerRepresentabl
         }
         controller.view.addGestureRecognizer(tapGR)
 
-        let startPage = max(1, min(totalPages, currentPage))
+        let startPage = max(minPage, min(totalPages, currentPage))
         context.coordinator.displayedPage = startPage
+        context.coordinator.lastKnownMinPage = minPage
         context.coordinator.lastKnownTotalPages = totalPages
         let initialVC = context.coordinator.makePageController(for: startPage)
         controller.setViewControllers([initialVC], direction: .forward, animated: false)
@@ -83,6 +88,7 @@ public struct PageCurlPagerView<PageContent: View>: UIViewControllerRepresentabl
 
     public func updateUIViewController(_ uiViewController: UIPageViewController, context: Context) {
         let coord = context.coordinator
+        coord.minPage = minPage
         coord.totalPages = totalPages
         coord.isRightToLeft = isRightToLeft
         coord.renderPage = { page in AnyView(content(page)) }
@@ -99,8 +105,8 @@ public struct PageCurlPagerView<PageContent: View>: UIViewControllerRepresentabl
             }
         }
 
-        let clamped = max(1, min(totalPages, currentPage))
-        if (clamped != coord.displayedPage || coord.lastKnownTotalPages != totalPages) && !coord.isTransitioning {
+        let clamped = max(minPage, min(totalPages, currentPage))
+        if (clamped != coord.displayedPage || coord.lastKnownTotalPages != totalPages || coord.lastKnownMinPage != minPage) && !coord.isTransitioning {
             let goingForward = clamped >= coord.displayedPage
             let direction: UIPageViewController.NavigationDirection
             if isRightToLeft {
@@ -109,6 +115,7 @@ public struct PageCurlPagerView<PageContent: View>: UIViewControllerRepresentabl
                 direction = goingForward ? .forward : .reverse
             }
             coord.displayedPage = clamped
+            coord.lastKnownMinPage = minPage
             coord.lastKnownTotalPages = totalPages
             let targetVC = coord.makePageController(for: clamped)
             uiViewController.setViewControllers([targetVC], direction: direction, animated: false)
@@ -140,22 +147,26 @@ private final class CurlPageHostingController: UIHostingController<AnyView> {
 
 @MainActor
 public final class PageCurlCoordinator: NSObject, UIPageViewControllerDataSource, UIPageViewControllerDelegate, UIGestureRecognizerDelegate {
+    var minPage: Int
     var totalPages: Int
     var isRightToLeft: Bool
     var renderPage: (Int) -> AnyView
     var onPageChanged: (Int) -> Void
     var onTap: (CGPoint, CGFloat) -> Void
     var displayedPage: Int = 1
+    var lastKnownMinPage: Int = 1
     var lastKnownTotalPages: Int = 1
     var isTransitioning: Bool = false
 
     init(
+        minPage: Int,
         totalPages: Int,
         isRightToLeft: Bool,
         renderPage: @escaping (Int) -> AnyView,
         onPageChanged: @escaping (Int) -> Void,
         onTap: @escaping (CGPoint, CGFloat) -> Void
     ) {
+        self.minPage = minPage
         self.totalPages = totalPages
         self.isRightToLeft = isRightToLeft
         self.renderPage = renderPage
@@ -183,7 +194,7 @@ public final class PageCurlCoordinator: NSObject, UIPageViewControllerDataSource
     ) -> UIViewController? {
         guard let pageVC = viewController as? CurlPageHostingController else { return nil }
         let nextIndex = isRightToLeft ? pageVC.pageNumber + 1 : pageVC.pageNumber - 1
-        guard nextIndex >= 1 && nextIndex <= totalPages else { return nil }
+        guard nextIndex >= minPage && nextIndex <= totalPages else { return nil }
         return makePageController(for: nextIndex)
     }
 
@@ -193,7 +204,7 @@ public final class PageCurlCoordinator: NSObject, UIPageViewControllerDataSource
     ) -> UIViewController? {
         guard let pageVC = viewController as? CurlPageHostingController else { return nil }
         let nextIndex = isRightToLeft ? pageVC.pageNumber - 1 : pageVC.pageNumber + 1
-        guard nextIndex >= 1 && nextIndex <= totalPages else { return nil }
+        guard nextIndex >= minPage && nextIndex <= totalPages else { return nil }
         return makePageController(for: nextIndex)
     }
 
