@@ -25,7 +25,7 @@ public struct ReaderView: View {
     @State private var webVerificationRequest: WebVerificationRequest?
     @State private var scrollDrivenByAppear = false
     @State private var pendingLandOnLastPage = false
-    @State private var caughtUpVariant = Int.random(in: 0..<4)
+    @State private var caughtUpVariant = Int.random(in: 0..<ASCIIArtScene.allCases.count)
     @State private var volumeObserver = VolumeButtonObserver()
 
     public init(manga: MangaRecord) {
@@ -271,10 +271,10 @@ public struct ReaderView: View {
                             }
                             .buttonStyle(.plain)
                         } else {
-                            CaughtUpPixelArtView(
+                            CaughtUpASCIIArtView(
                                 mangaTitle: manga.title,
                                 chapterNumber: currentChapterNumber,
-                                variant: caughtUpVariant,
+                                initialVariant: caughtUpVariant,
                                 accentColor: store.palette.action,
                                 onBackToManga: { dismiss() }
                             )
@@ -388,10 +388,10 @@ public struct ReaderView: View {
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                CaughtUpPixelArtView(
+                CaughtUpASCIIArtView(
                     mangaTitle: manga.title,
                     chapterNumber: currentChapterNumber,
-                    variant: caughtUpVariant,
+                    initialVariant: caughtUpVariant,
                     accentColor: store.palette.action,
                     onBackToManga: { dismiss() }
                 )

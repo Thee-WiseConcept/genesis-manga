@@ -114,6 +114,15 @@ public struct HomeView: View {
             .padding(.top, 56)
 
             VStack(alignment: .leading, spacing: 12) {
+                AnimatedASCIIArtView(
+                    scene: .steamingTea,
+                    fontSize: 10.5,
+                    color: p.textMuted,
+                    accentColor: p.actionText,
+                    showGlow: false
+                )
+                .padding(.vertical, 4)
+
                 Text("Your library is empty")
                     .font(.headline.weight(.bold))
                     .foregroundStyle(p.text)

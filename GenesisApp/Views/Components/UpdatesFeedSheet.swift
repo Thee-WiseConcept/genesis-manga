@@ -37,11 +37,26 @@ public struct UpdatesFeedSheet: View {
                 }
 
                 if drops.isEmpty {
-                    ContentUnavailableView(
-                        "No Unread Drops",
-                        systemImage: "bell.slash",
-                        description: Text("All synced chapters in your Library are up to date.")
-                    )
+                    Section {
+                        VStack(spacing: 12) {
+                            AnimatedASCIIArtView(
+                                scene: .sleepingCat,
+                                fontSize: 11.5,
+                                color: p.textMuted,
+                                accentColor: p.actionText,
+                                showGlow: false
+                            )
+                            Text("No Unread Drops")
+                                .font(.headline)
+                                .foregroundStyle(p.text)
+                            Text("All synced chapters in your Library are up to date.")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .multilineTextAlignment(.center)
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 20)
+                    }
                 } else {
                     Section("New & Unread Chapters (\(drops.count))") {
                         ForEach(drops) { drop in

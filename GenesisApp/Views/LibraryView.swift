@@ -54,16 +54,20 @@ public struct LibraryView: View {
 
             ScrollView(.vertical, showsIndicators: false) {
                 if filteredManga.isEmpty {
-                    VStack(spacing: 10) {
-                        Image(systemName: "books.vertical")
-                            .font(.largeTitle)
-                            .foregroundStyle(p.textMuted)
+                    VStack(spacing: 12) {
+                        AnimatedASCIIArtView(
+                            scene: .openBook,
+                            fontSize: 11.5,
+                            color: p.textMuted,
+                            accentColor: p.actionText,
+                            showGlow: false
+                        )
                         Text("No series in \"\(selectedCategoryName)\"")
                             .font(.subheadline.weight(.medium))
                             .foregroundStyle(p.textMuted)
                     }
                     .frame(maxWidth: .infinity)
-                    .padding(.vertical, 64)
+                    .padding(.vertical, 56)
                 } else if viewMode == "grid" {
                     LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 12), count: 3), spacing: 14) {
                         ForEach(filteredManga) { item in

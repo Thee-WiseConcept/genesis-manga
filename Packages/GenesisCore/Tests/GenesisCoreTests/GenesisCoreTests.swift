@@ -1054,4 +1054,46 @@ struct GenesisCoreTests {
         #expect(unbrokenEnds == true)
         #expect(unbrokenCount == 35)
     }
+
+    @Test("ASCIIArtScene catalog provides 6 pure-ASCII multi-frame animations with stable dimensions")
+    func testASCIIArtCatalogInvariants() {
+        let allScenes = ASCIIArtScene.allCases
+        let sceneCount = allScenes.count
+        #expect(sceneCount == 6)
+
+        for scene in allScenes {
+            let frames = scene.frames
+            let frameCount = frames.count
+            let distinctCount = Set(frames).count
+            #expect(frameCount == 4)
+            #expect(distinctCount >= 2)
+
+            let lineCounts = frames.map { $0.split(separator: "\n", omittingEmptySubsequences: false).count }
+            let uniqueLineCounts = Set(lineCounts).count
+            let firstLineCount = lineCounts.first ?? 0
+            #expect(uniqueLineCounts == 1)
+            #expect(firstLineCount >= 6)
+
+            for frame in frames {
+                let lines = frame.split(separator: "\n", omittingEmptySubsequences: false)
+                for line in lines {
+                    let isPureASCII = line.unicodeScalars.allSatisfy(\.isASCII)
+                    let width = line.count
+                    #expect(isPureASCII == true)
+                    #expect(width <= 28)
+                }
+            }
+        }
+
+        let negScene = ASCIIArtScene.scene(forVariant: -1)
+        let lastScene = allScenes.last
+        let zeroScene = ASCIIArtScene.scene(forVariant: 0)
+        let wrapScene = ASCIIArtScene.scene(forVariant: 6)
+        let wrapThirteen = ASCIIArtScene.scene(forVariant: 13)
+        let secondScene = allScenes[1]
+        #expect(negScene == lastScene)
+        #expect(zeroScene == allScenes[0])
+        #expect(wrapScene == allScenes[0])
+        #expect(wrapThirteen == secondScene)
+    }
 }

@@ -240,8 +240,12 @@ final class GenesisUITests: XCTestCase {
         let endCoord = app.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.5))
         startCoord.press(forDuration: 0.05, thenDragTo: endCoord)
 
+        let asciiBox = app.descendants(matching: .any)["reader-caughtup-ascii"].firstMatch
+        XCTAssertTrue(asciiBox.waitForExistence(timeout: 5), "Caught Up ASCII animation box should appear on final chapter swipe")
+        asciiBox.tap()
+
         let backToManga = app.buttons["reader-caughtup-back-btn"].firstMatch
-        XCTAssertTrue(backToManga.waitForExistence(timeout: 5), "Caught Up pixel-art end screen should appear on final chapter swipe")
+        XCTAssertTrue(backToManga.waitForExistence(timeout: 4), "Caught Up back button should remain available")
         backToManga.tap()
 
         XCTAssertTrue(app.buttons["detail-back-btn"].firstMatch.waitForExistence(timeout: 4), "Tapping Back to Manga should return to detail screen")
