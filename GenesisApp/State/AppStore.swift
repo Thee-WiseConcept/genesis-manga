@@ -99,11 +99,21 @@ public final class AppStore {
     public var importErrorMessage: String?
     public var toastMessage: String?
 
-    // Live Source Feed & Chapter Loading
+    // Live Source Feed, Search Persistence & Source Updates
+    public var browseSearchQuery: String = ""
+    public var browseSelectedSourceName: String = "All Sources"
+    public var browseFeedSort: String = "popular"
+    public var browseFilterStatus: String = "Any"
+    public var browseFilterGenre: String = ""
+    public var browseFilterTheme: String = ""
+    public var browseFilterDate: String = "Any time"
+
     public var liveSearchResults: [MangaRecord] = []
     public var isLoadingLiveFeed: Bool = false
     public var liveFeedError: String?
     public var isLoadingChapters: Bool = false
+    public var availableSourceUpdates: [SourceUpdateCandidate] = []
+    public var isCheckingSourceUpdates: Bool = false
 
     private static let demoMangaIds: Set<String> = [
         "ashen-crown", "tidebound", "neon-ronin", "moonlit-cafe", "spring-letter"
@@ -538,6 +548,69 @@ public final class AppStore {
             showToast("Saved JS source \"\(saved.name)\"")
         } catch {
             showToast("Could not save JS source: \(error.localizedDescription)")
+        }
+    }
+
+    public func updateCustomJSSource(id: String, name: String, baseUrl: String, scriptBody: String, isNSFW: Bool) {
+        let meta = JavaScriptSourceProvider.inspectMetadata(scriptBody: scriptBody)
+        let resolvedName = name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? meta.name
+            : name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedBase = baseUrl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? meta.baseUrl
+            : baseUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+        do {
+            try db.updateSourceInPlace(
+                id: id,
+                version: meta.version,
+                scriptBody: scriptBody,
+                baseUrl: resolvedBase,
+                name: resolvedName,
+                isNSFW: isNSFW
+            )
+            loadAll()
+            Haptics.success()
+            showToast("Updated source script")
+        } catch {
+            showToast("Could not update script: \(error.localizedDescription)")
+        }
+    }
+
+    public func checkForSourceUpdates() async {
+        isCheckingSourceUpdates = true
+        let found = await sourceEngine.checkForUpdates(sources: sources)
+        availableSourceUpdates = found
+        isCheckingSourceUpdates = false
+        if found.isEmpty {
+            showToast("All \(sources.filter(\.isInstalled).count) sources are up to date")
+        } else {
+            Haptics.lightTap()
+            showToast("\(found.count) source update(s) available")
+        }
+    }
+
+    public func updateSource(_ candidate: SourceUpdateCandidate) {
+        do {
+            _ = try sourceEngine.applyUpdates([candidate], into: db)
+            availableSourceUpdates.removeAll { $0.sourceId == candidate.sourceId }
+            loadAll()
+            Haptics.success()
+            showToast("Updated \(candidate.sourceName) to v\(candidate.latestVersion)")
+        } catch {
+            showToast("Update failed: \(error.localizedDescription)")
+        }
+    }
+
+    public func updateAllSources() {
+        guard !availableSourceUpdates.isEmpty else { return }
+        do {
+            let count = try sourceEngine.applyUpdates(availableSourceUpdates, into: db)
+            availableSourceUpdates = []
+            loadAll()
+            Haptics.success()
+            showToast("Updated \(count) source(s)")
+        } catch {
+            showToast("Update failed: \(error.localizedDescription)")
         }
     }
 

@@ -480,4 +480,36 @@ struct GenesisCoreTests {
         try db.upsertManga(cbz, categoryIds: ["cat-reading"])
         #expect(try db.fetchLibrary().count == 1)
     }
+
+    @Test("BuiltInSources catalog, v3 migration, and in-place source update")
+    func testBuiltInSourcesAndInPlaceUpdate() async throws {
+        let engine = SourceEngine()
+        #expect(BuiltInSources.all.count == 5)
+        let expectedIds = ["src-mangadex", "src-weebcentral", "src-mangapill", "src-mangakatana", "src-dynastyscans"]
+        for id in expectedIds {
+            let src = BuiltInSources.all.first(where: { $0.id == id })
+            #expect(src != nil)
+            if let src {
+                #expect(engine.canFetchLive(source: src) == true)
+                _ = try engine.provider(for: src)
+            }
+        }
+
+        let db = try DatabaseManager.inMemory()
+        try db.seedDemoDataIfEmpty()
+        let seededSources = try db.fetchSources()
+        #expect(seededSources.count == 5)
+
+        // Simulate an older WeebCentral version in DB and verify checkForUpdates + applyUpdates
+        try db.updateSourceInPlace(id: "src-weebcentral", version: "1.0.0", scriptBody: "// old script")
+        let outdatedList = try db.fetchSources()
+        let candidates = await engine.checkForUpdates(sources: outdatedList)
+        #expect(candidates.contains(where: { $0.sourceId == "src-weebcentral" && $0.latestVersion == "2.0.0" }))
+
+        let updatedCount = try engine.applyUpdates(candidates, into: db)
+        #expect(updatedCount >= 1)
+        let refreshed = try db.fetchSources().first(where: { $0.id == "src-weebcentral" })
+        #expect(refreshed?.version == "2.0.0")
+        #expect(refreshed?.scriptBody == BuiltInSources.weebCentralJS)
+    }
 }

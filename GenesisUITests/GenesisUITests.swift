@@ -56,6 +56,7 @@ final class GenesisUITests: XCTestCase {
         let sourcesSeg = app.buttons["browse-sources-tab"]
         XCTAssertTrue(sourcesSeg.waitForExistence(timeout: 4))
         sourcesSeg.tap()
+        XCTAssertTrue(app.buttons["sources-check-updates-btn"].firstMatch.waitForExistence(timeout: 4))
 
         app.buttons["sources-add-btn"].tap()
         let nameField = app.textFields["repo-name-input"]
@@ -77,6 +78,7 @@ final class GenesisUITests: XCTestCase {
 
         app.buttons["browse-search-tab"].tap()
         XCTAssertTrue(app.buttons["search-filter-btn"].waitForExistence(timeout: 4))
+        XCTAssertTrue(app.descendants(matching: .any)["browse-source-picker"].firstMatch.waitForExistence(timeout: 4))
 
         // QA-05: Library -> Create Category -> Assign Manga -> Filter Category
         app.buttons["tab-library"].tap()

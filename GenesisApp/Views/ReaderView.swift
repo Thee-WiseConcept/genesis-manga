@@ -181,11 +181,15 @@ public struct ReaderView: View {
                 totalPages: max(1, totalPages),
                 isRightToLeft: store.readerMode.isRightToLeft,
                 allowsSwipe: store.readerNavigationMode.allowsSwipe,
+                contentVersion: cachedPageImages.count + (isLoadingRemote ? 1000 : 0) + (remoteError != nil ? 2000 : 0),
                 backgroundColor: uiBackgroundColor,
                 onTap: { pt, width in handlePageTap(at: pt, width: width) }
             ) { page in
                 pageView(pageNumber: page)
-                    .onAppear { preloadCBZPage(number: page) }
+                    .onAppear {
+                        preloadCBZPage(number: page)
+                        preloadRemotePage(number: page)
+                    }
             }
             .id("\(manga.id)-\(Int(currentChapterNumber))-\(store.readerMode.isRightToLeft)")
         } else if store.readerTransitionStyle == .slide && store.readerNavigationMode.allowsSwipe {
@@ -197,7 +201,10 @@ public struct ReaderView: View {
                             handlePageTap(at: location, width: size.width)
                         }
                         .tag(page)
-                        .onAppear { preloadCBZPage(number: page) }
+                        .onAppear {
+                            preloadCBZPage(number: page)
+                            preloadRemotePage(number: page)
+                        }
                 }
             }
             .tabViewStyle(.page(indexDisplayMode: .never))
@@ -252,23 +259,27 @@ public struct ReaderView: View {
                 .scaleEffect(cropScale)
                 .clipped()
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-        } else if isLoadingRemote || !remotePages.isEmpty || remoteError != nil {
-            VStack(spacing: 12) {
+        } else if store.isLiveManga(manga) || !cbzImagePaths.isEmpty || isLoadingRemote || !remotePages.isEmpty || remoteError != nil {
+            ZStack {
+                Color.black
                 if let err = remoteError {
-                    Text(err)
-                        .font(.caption)
-                        .foregroundStyle(.white.opacity(0.8))
-                        .multilineTextAlignment(.center)
-                        .padding(.horizontal)
-                    Button("Retry") {
-                        Task { await loadRemoteChapterIfNeeded() }
+                    VStack(spacing: 12) {
+                        Text(err)
+                            .font(.caption)
+                            .foregroundStyle(.white.opacity(0.82))
+                            .multilineTextAlignment(.center)
+                            .padding(.horizontal, 24)
+                        Button("Retry") {
+                            Task { await loadRemoteChapterIfNeeded() }
+                        }
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(store.palette.actionText)
                     }
-                    .font(.caption.weight(.bold))
-                    .foregroundStyle(store.palette.actionText)
                 } else {
-                    ProgressView("Loading page \(pageNumber)...")
+                    ProgressView()
+                        .progressViewStyle(.circular)
                         .tint(.white)
-                        .foregroundStyle(.white.opacity(0.85))
+                        .controlSize(.large)
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -831,12 +842,17 @@ public struct ReaderView: View {
         isLoadingRemote = true
         remoteError = nil
         do {
+            if store.chapters(for: manga.id).isEmpty {
+                await store.refreshChapters(for: manga)
+            }
             let pages = try await store.fetchChapterPages(for: manga, chapterNumber: currentChapterNumber)
             remotePages = pages
             if !pages.isEmpty {
                 totalPages = pages.count
                 if currentPage > totalPages { currentPage = 1 }
                 preloadRemoteNeighbors(around: currentPage)
+            } else {
+                remoteError = "No pages returned for this chapter."
             }
             isLoadingRemote = false
         } catch {

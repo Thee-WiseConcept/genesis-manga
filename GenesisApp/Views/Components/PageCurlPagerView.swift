@@ -7,6 +7,7 @@ public struct PageCurlPagerView<PageContent: View>: UIViewControllerRepresentabl
     public let totalPages: Int
     public let isRightToLeft: Bool
     public let allowsSwipe: Bool
+    public let contentVersion: Int
     public let backgroundColor: UIColor
     public let onTap: (CGPoint, CGFloat) -> Void
     @ViewBuilder public let content: (Int) -> PageContent
@@ -16,6 +17,7 @@ public struct PageCurlPagerView<PageContent: View>: UIViewControllerRepresentabl
         totalPages: Int,
         isRightToLeft: Bool,
         allowsSwipe: Bool,
+        contentVersion: Int = 0,
         backgroundColor: UIColor,
         onTap: @escaping (CGPoint, CGFloat) -> Void,
         @ViewBuilder content: @escaping (Int) -> PageContent
@@ -24,6 +26,7 @@ public struct PageCurlPagerView<PageContent: View>: UIViewControllerRepresentabl
         self.totalPages = max(1, totalPages)
         self.isRightToLeft = isRightToLeft
         self.allowsSwipe = allowsSwipe
+        self.contentVersion = contentVersion
         self.backgroundColor = backgroundColor
         self.onTap = onTap
         self.content = content
@@ -107,6 +110,11 @@ public struct PageCurlPagerView<PageContent: View>: UIViewControllerRepresentabl
             coord.displayedPage = clamped
             let targetVC = coord.makePageController(for: clamped)
             uiViewController.setViewControllers([targetVC], direction: direction, animated: true)
+        } else if !coord.isTransitioning,
+                  let activeVC = uiViewController.viewControllers?.first as? CurlPageHostingController,
+                  activeVC.pageNumber == clamped {
+            // Re-render current visible page immediately when async image / loader state updates
+            activeVC.rootView = coord.renderPage(clamped)
         }
     }
 }

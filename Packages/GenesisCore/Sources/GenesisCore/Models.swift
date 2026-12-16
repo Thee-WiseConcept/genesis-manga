@@ -356,6 +356,7 @@ public struct SourceConfigRecord: Codable, FetchableRecord, PersistableRecord, T
     public var isMain: Bool
     public var isInstalled: Bool
     public var accentHex: String
+    public var repoUrl: String
     public var scriptUrl: String
     public var scriptBody: String
 
@@ -371,6 +372,7 @@ public struct SourceConfigRecord: Codable, FetchableRecord, PersistableRecord, T
         isMain: Bool = false,
         isInstalled: Bool = true,
         accentHex: String = "#D93648",
+        repoUrl: String = "",
         scriptUrl: String = "",
         scriptBody: String = ""
     ) {
@@ -385,8 +387,41 @@ public struct SourceConfigRecord: Codable, FetchableRecord, PersistableRecord, T
         self.isMain = isMain
         self.isInstalled = isInstalled
         self.accentHex = accentHex
+        self.repoUrl = repoUrl
         self.scriptUrl = scriptUrl
         self.scriptBody = scriptBody
+    }
+}
+
+public struct SourceUpdateCandidate: Identifiable, Hashable, Sendable {
+    public var id: String { sourceId }
+    public var sourceId: String
+    public var sourceName: String
+    public var currentVersion: String
+    public var latestVersion: String
+    public var newScriptBody: String
+    public var newScriptUrl: String
+    public var newBaseUrl: String
+    public var reason: String
+
+    public init(
+        sourceId: String,
+        sourceName: String,
+        currentVersion: String,
+        latestVersion: String,
+        newScriptBody: String,
+        newScriptUrl: String,
+        newBaseUrl: String,
+        reason: String = "Update available"
+    ) {
+        self.sourceId = sourceId
+        self.sourceName = sourceName
+        self.currentVersion = currentVersion
+        self.latestVersion = latestVersion
+        self.newScriptBody = newScriptBody
+        self.newScriptUrl = newScriptUrl
+        self.newBaseUrl = newBaseUrl
+        self.reason = reason
     }
 }
 

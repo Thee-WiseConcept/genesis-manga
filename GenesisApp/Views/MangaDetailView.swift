@@ -15,7 +15,14 @@ public struct MangaDetailView: View {
 
     public init(manga: MangaRecord) {
         self.manga = manga
-        self._selectedTeam = State(initialValue: manga.preferredScanlator.isEmpty ? "auto" : manga.preferredScanlator)
+        let pref = manga.preferredScanlator.trimmingCharacters(in: .whitespacesAndNewlines)
+        if pref.isEmpty || pref.caseInsensitiveCompare("auto") == .orderedSame {
+            self._selectedTeam = State(initialValue: "auto")
+        } else if pref.caseInsensitiveCompare("all") == .orderedSame {
+            self._selectedTeam = State(initialValue: "all")
+        } else {
+            self._selectedTeam = State(initialValue: pref)
+        }
     }
 
     private var teamOptions: [String] {
@@ -25,8 +32,12 @@ public struct MangaDetailView: View {
 
     private var displayedChapters: [ChapterRecord] {
         var list = store.chapters(for: manga.id)
-        if selectedTeam != "auto" && selectedTeam != "all" {
-            list = list.filter { $0.scanlator == selectedTeam }
+        let teamKey = selectedTeam.lowercased()
+        if teamKey != "auto" && teamKey != "all" {
+            let filtered = list.filter { $0.scanlator.caseInsensitiveCompare(selectedTeam) == .orderedSame }
+            if !filtered.isEmpty {
+                list = filtered
+            }
         }
         if filterUnreadOnly {
             list = list.filter { !$0.isRead }
@@ -262,37 +273,68 @@ public struct MangaDetailView: View {
                 .padding(.top, 4)
 
                 // Chapter Rows
-                VStack(spacing: 0) {
-                    ForEach(displayedChapters) { ch in
+                if store.isLoadingChapters && displayedChapters.isEmpty {
+                    VStack(spacing: 10) {
+                        ProgressView()
+                            .tint(p.actionText)
+                        Text("Loading chapters from \(manga.sourceName)...")
+                            .font(.caption)
+                            .foregroundStyle(p.textMuted)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 28)
+                } else if displayedChapters.isEmpty {
+                    VStack(spacing: 10) {
+                        Text("No chapters loaded yet")
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(p.textMuted)
                         Button {
-                            store.openReader(for: manga, chapterNumber: ch.chapterNumber)
+                            Task { await store.refreshChapters(for: manga) }
                         } label: {
-                            HStack {
-                                VStack(alignment: .leading, spacing: 3) {
-                                    HStack(spacing: 6) {
-                                        Text(ch.name)
-                                            .font(.subheadline.weight(.semibold))
-                                            .foregroundStyle(ch.isRead ? p.textMuted : p.text)
-                                        if ch.isBookmarked {
-                                            Image(systemName: "bookmark.fill")
-                                                .font(.caption2)
-                                                .foregroundStyle(p.actionText)
-                                        }
-                                    }
-                                    Text("\(ch.uploadedAt.formatted(date: .abbreviated, time: .omitted)) · \(ch.scanlator)")
-                                        .font(.caption)
-                                        .foregroundStyle(p.textMuted)
-                                }
-                                Spacer()
-                                Image(systemName: "play.circle")
-                                    .font(.title3)
-                                    .foregroundStyle(p.actionText)
-                            }
-                            .padding(.vertical, 12)
-                            .contentShape(Rectangle())
+                            Label("Reload Chapters", systemImage: "arrow.clockwise")
+                                .font(.caption.weight(.bold))
+                                .foregroundStyle(p.onAction)
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 8)
+                                .background(p.action, in: Capsule())
                         }
                         .buttonStyle(.plain)
-                        Divider().overlay(p.cardRim)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 24)
+                } else {
+                    VStack(spacing: 0) {
+                        ForEach(displayedChapters) { ch in
+                            Button {
+                                store.openReader(for: manga, chapterNumber: ch.chapterNumber)
+                            } label: {
+                                HStack {
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        HStack(spacing: 6) {
+                                            Text(ch.name)
+                                                .font(.subheadline.weight(.semibold))
+                                                .foregroundStyle(ch.isRead ? p.textMuted : p.text)
+                                            if ch.isBookmarked {
+                                                Image(systemName: "bookmark.fill")
+                                                    .font(.caption2)
+                                                    .foregroundStyle(p.actionText)
+                                            }
+                                        }
+                                        Text("\(ch.uploadedAt.formatted(date: .abbreviated, time: .omitted)) · \(ch.scanlator)")
+                                            .font(.caption)
+                                            .foregroundStyle(p.textMuted)
+                                    }
+                                    Spacer()
+                                    Image(systemName: "play.circle")
+                                        .font(.title3)
+                                        .foregroundStyle(p.actionText)
+                                }
+                                .padding(.vertical, 12)
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            Divider().overlay(p.cardRim)
+                        }
                     }
                 }
             }

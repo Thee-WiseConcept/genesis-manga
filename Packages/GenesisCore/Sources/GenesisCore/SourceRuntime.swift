@@ -518,7 +518,7 @@ public struct MangaDexSourceProvider: MangaSourceProvider, Sendable {
         let uuid = Self.extractUUID(mangaId: mangaId, mangaUrl: mangaUrl)
         var comps = URLComponents(string: "\(apiBase)/manga/\(uuid)/feed")!
         comps.queryItems = [
-            URLQueryItem(name: "limit", value: "100"),
+            URLQueryItem(name: "limit", value: "500"),
             URLQueryItem(name: "translatedLanguage[]", value: "en"),
             URLQueryItem(name: "includes[]", value: "scanlation_group"),
             URLQueryItem(name: "order[chapter]", value: "desc"),
@@ -536,15 +536,20 @@ public struct MangaDexSourceProvider: MangaSourceProvider, Sendable {
         }
 
         let iso = ISO8601DateFormatter()
-        return list.compactMap { ch -> RemoteChapterSummary? in
+        var out: [RemoteChapterSummary] = []
+        var fallbackCounter = list.count
+        for ch in list {
             guard let id = ch["id"] as? String,
-                  let attrs = ch["attributes"] as? [String: Any] else { return nil }
-            let chStr = (attrs["chapter"] as? String) ?? "1"
-            let num = Double(chStr) ?? 1
+                  let attrs = ch["attributes"] as? [String: Any] else { continue }
+            let rawCh = (attrs["chapter"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let chStr = (rawCh?.isEmpty == false) ? rawCh! : "1"
+            let num = Double(chStr) ?? Double(fallbackCounter)
+            fallbackCounter -= 1
             let titlePart = (attrs["title"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            let name = titlePart.isEmpty ? "Ch. \(chStr)" : "Ch. \(chStr) — \(titlePart)"
+            let baseLabel = rawCh == nil ? "Oneshot" : "Ch. \(chStr)"
+            let name = titlePart.isEmpty ? baseLabel : "\(baseLabel) — \(titlePart)"
             let pages = (attrs["pages"] as? Int) ?? 0
-            if pages == 0 { return nil }
+            if pages == 0 { continue }
 
             let rels = (ch["relationships"] as? [[String: Any]]) ?? []
             let groupName = rels.first(where: { ($0["type"] as? String) == "scanlation_group" })
@@ -552,16 +557,19 @@ public struct MangaDexSourceProvider: MangaSourceProvider, Sendable {
                 ?? "MangaDex"
             let published = (attrs["publishAt"] as? String).flatMap { iso.date(from: $0) } ?? Date()
 
-            return RemoteChapterSummary(
-                id: id,
-                url: id,
-                name: name,
-                chapterNumber: num,
-                scanlator: groupName,
-                uploadedAt: published,
-                pageCount: pages
+            out.append(
+                RemoteChapterSummary(
+                    id: id,
+                    url: id,
+                    name: name,
+                    chapterNumber: num,
+                    scanlator: groupName,
+                    uploadedAt: published,
+                    pageCount: pages
+                )
             )
         }
+        return out
     }
 
     public func fetchPages(chapterUrl: String, chapterId: String) async throws -> [RemotePage] {
@@ -756,6 +764,7 @@ public struct SourceEngine: Sendable {
                 isMain: false,
                 isInstalled: true,
                 accentHex: entry.accentHex,
+                repoUrl: url.absoluteString,
                 scriptUrl: entry.scriptUrl,
                 scriptBody: script
             )
@@ -763,6 +772,111 @@ public struct SourceEngine: Sendable {
             installed.append(record)
         }
         return installed
+    }
+
+    public func checkForUpdates(sources: [SourceConfigRecord]) async -> [SourceUpdateCandidate] {
+        var updates: [SourceUpdateCandidate] = []
+        let builtInById = Dictionary(uniqueKeysWithValues: BuiltInSources.all.map { ($0.id, $0) })
+
+        // Cache manifests per unique repoUrl so we fetch each index.json once
+        var repoCache: [String: RepoIndexManifest] = [:]
+        let repoURLs = Set(sources.map(\.repoUrl).filter { !$0.isEmpty })
+        for rUrlStr in repoURLs {
+            if let rUrl = URL(string: rUrlStr), let manifest = try? await fetchRepoIndex(from: rUrl) {
+                repoCache[rUrlStr] = manifest
+            }
+        }
+
+        for src in sources where src.isInstalled {
+            // 1. Check built-in catalog updates
+            if let builtIn = builtInById[src.id] {
+                if builtIn.version != src.version || builtIn.scriptBody != src.scriptBody {
+                    updates.append(
+                        SourceUpdateCandidate(
+                            sourceId: src.id,
+                            sourceName: src.name,
+                            currentVersion: src.version,
+                            latestVersion: builtIn.version,
+                            newScriptBody: builtIn.scriptBody,
+                            newScriptUrl: builtIn.scriptUrl,
+                            newBaseUrl: builtIn.baseUrl,
+                            reason: "Built-in definition updated"
+                        )
+                    )
+                    continue
+                }
+            }
+
+            // 2. Check remote repo index.json updates
+            if !src.repoUrl.isEmpty,
+               let manifest = repoCache[src.repoUrl],
+               let repoURL = URL(string: src.repoUrl),
+               let entry = manifest.sources.first(where: { $0.id == src.id }) {
+                if entry.version != src.version {
+                    var script = src.scriptBody
+                    if !entry.scriptUrl.isEmpty,
+                       let sURL = URL(string: entry.scriptUrl, relativeTo: repoURL)?.absoluteURL,
+                       let data = try? await SourceHTTP.asyncData(url: sURL),
+                       let fetched = String(data: data, encoding: .utf8), !fetched.isEmpty {
+                        script = fetched
+                    }
+                    updates.append(
+                        SourceUpdateCandidate(
+                            sourceId: src.id,
+                            sourceName: src.name,
+                            currentVersion: src.version,
+                            latestVersion: entry.version,
+                            newScriptBody: script,
+                            newScriptUrl: entry.scriptUrl,
+                            newBaseUrl: entry.baseUrl,
+                            reason: "\(manifest.name) v\(entry.version)"
+                        )
+                    )
+                    continue
+                }
+            }
+
+            // 3. Check standalone .js scriptUrl updates
+            if src.repoUrl.isEmpty,
+               !src.scriptUrl.isEmpty,
+               let sURL = URL(string: src.scriptUrl),
+               let data = try? await SourceHTTP.asyncData(url: sURL),
+               let fetched = String(data: data, encoding: .utf8), !fetched.isEmpty {
+                let meta = JavaScriptSourceProvider.inspectMetadata(scriptBody: fetched)
+                let newVer = meta.version ?? src.version
+                if fetched != src.scriptBody || newVer != src.version {
+                    updates.append(
+                        SourceUpdateCandidate(
+                            sourceId: src.id,
+                            sourceName: src.name,
+                            currentVersion: src.version,
+                            latestVersion: newVer == src.version ? "\(src.version)+" : newVer,
+                            newScriptBody: fetched,
+                            newScriptUrl: src.scriptUrl,
+                            newBaseUrl: meta.baseUrl ?? src.baseUrl,
+                            reason: "Remote script changed"
+                        )
+                    )
+                }
+            }
+        }
+        return updates
+    }
+
+    @discardableResult
+    public func applyUpdates(_ updates: [SourceUpdateCandidate], into db: DatabaseManager) throws -> Int {
+        var applied = 0
+        for item in updates {
+            try db.updateSourceInPlace(
+                id: item.sourceId,
+                version: item.latestVersion,
+                scriptBody: item.newScriptBody,
+                scriptUrl: item.newScriptUrl,
+                baseUrl: item.newBaseUrl
+            )
+            applied += 1
+        }
+        return applied
     }
 
     @discardableResult

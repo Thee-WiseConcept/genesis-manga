@@ -5,15 +5,8 @@ import UniformTypeIdentifiers
 public struct BrowseView: View {
     @Environment(AppStore.self) private var store
 
-    @State private var searchQuery = ""
     @State private var sourceFilterQuery = ""
-    @State private var selectedMainSourceName = "All Sources"
-    @State private var feedSort = "popular" // popular | latest
     @State private var showFilterSheet = false
-    @State private var filterStatus = "Any"
-    @State private var filterGenre = ""
-    @State private var filterTheme = ""
-    @State private var filterDate = "Any time"
     @State private var showCBZImporter = false
     @State private var showRepoSheet = false
     @State private var showManageReposSheet = false
@@ -21,6 +14,7 @@ public struct BrowseView: View {
     @State private var showJSEditor = false
     @State private var repoNameInput = ""
     @State private var repoURLInput = ""
+    @State private var editingSourceId: String?
     @State private var jsSourceName = ""
     @State private var jsSourceBaseUrl = ""
     @State private var jsSourceScript = JavaScriptSourceProvider.starterTemplateJS
@@ -30,15 +24,15 @@ public struct BrowseView: View {
 
     private var filteredSearchResults: [MangaRecord] {
         let base = store.visibleManga.filter { manga in
-            if selectedMainSourceName != "All Sources" && !manga.sourceName.localizedCaseInsensitiveContains(selectedMainSourceName) {
+            if store.browseSelectedSourceName != "All Sources" && !manga.sourceName.localizedCaseInsensitiveContains(store.browseSelectedSourceName) {
                 return false
             }
-            if filterStatus != "Any" && manga.status != filterStatus { return false }
-            if !filterGenre.isEmpty && !manga.genres.contains(filterGenre) { return false }
-            if !filterTheme.isEmpty && !manga.themes.contains(filterTheme) { return false }
-            if filterDate == "Recently Added" && Date().timeIntervalSince(manga.dateAdded) > 10 * 86400 { return false }
-            if !searchQuery.trimmingCharacters(in: .whitespaces).isEmpty {
-                let q = searchQuery.lowercased()
+            if store.browseFilterStatus != "Any" && manga.status != store.browseFilterStatus { return false }
+            if !store.browseFilterGenre.isEmpty && !manga.genres.contains(store.browseFilterGenre) { return false }
+            if !store.browseFilterTheme.isEmpty && !manga.themes.contains(store.browseFilterTheme) { return false }
+            if store.browseFilterDate == "Recently Added" && Date().timeIntervalSince(manga.dateAdded) > 10 * 86400 { return false }
+            if !store.browseSearchQuery.trimmingCharacters(in: .whitespaces).isEmpty {
+                let q = store.browseSearchQuery.lowercased()
                 return manga.title.lowercased().contains(q)
                     || manga.author.lowercased().contains(q)
                     || manga.genresCSV.lowercased().contains(q)
@@ -46,7 +40,7 @@ public struct BrowseView: View {
             return true
         }
         return base.sorted { a, b in
-            if feedSort == "latest" {
+            if store.browseFeedSort == "latest" {
                 return a.dateAdded > b.dateAdded
             }
             return a.totalMinutesRead > b.totalMinutesRead
@@ -54,6 +48,7 @@ public struct BrowseView: View {
     }
 
     public var body: some View {
+        @Bindable var bindableStore = store
         let p = store.palette
 
         VStack(spacing: 0) {
@@ -88,34 +83,53 @@ public struct BrowseView: View {
 
                     if store.browseSubTab == "search" {
                         Menu {
-                            Button("All Sources") { selectedMainSourceName = "All Sources" }
+                            Button {
+                                store.browseSelectedSourceName = "All Sources"
+                                Haptics.selection()
+                            } label: {
+                                Label("All Sources (Library)", systemImage: store.browseSelectedSourceName == "All Sources" ? "checkmark" : "books.vertical")
+                            }
                             ForEach(store.sources.filter(\.isInstalled)) { src in
-                                Button(src.name) { selectedMainSourceName = src.name }
+                                Button {
+                                    store.browseSelectedSourceName = src.name
+                                    Haptics.selection()
+                                } label: {
+                                    Label(src.name, systemImage: store.browseSelectedSourceName == src.name ? "checkmark" : "globe")
+                                }
                             }
                         } label: {
-                            Text("Source: \(selectedMainSourceName) ⌄")
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(p.text)
-                                .padding(.horizontal, 11)
-                                .padding(.vertical, 6)
-                                .background(p.surface2, in: Capsule())
+                            ZStack(alignment: .topTrailing) {
+                                Image(systemName: "globe")
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(store.browseSelectedSourceName == "All Sources" ? p.text : p.actionText)
+                                    .frame(width: 36, height: 36)
+                                    .background(p.surface2, in: Circle())
+                                if store.browseSelectedSourceName != "All Sources" {
+                                    Circle()
+                                        .fill(Color.green)
+                                        .frame(width: 9, height: 9)
+                                        .offset(x: 1, y: -1)
+                                }
+                            }
                         }
+                        .accessibilityLabel("Select Source")
+                        .accessibilityIdentifier("browse-source-picker")
                     }
                 }
 
                 if store.browseSubTab == "search" {
                     HStack(spacing: 8) {
                         Image(systemName: "magnifyingglass").foregroundStyle(p.textMuted)
-                        TextField("Search \(selectedMainSourceName)...", text: $searchQuery)
+                        TextField("Search \(store.browseSelectedSourceName)...", text: $bindableStore.browseSearchQuery)
                             .foregroundStyle(p.text)
                             .font(.subheadline)
                             .submitLabel(.search)
                             .onSubmit {
                                 triggerLiveFetchIfNeeded()
                             }
-                        if !searchQuery.isEmpty {
+                        if !store.browseSearchQuery.isEmpty {
                             Button {
-                                searchQuery = ""
+                                store.browseSearchQuery = ""
                                 triggerLiveFetchIfNeeded()
                             } label: {
                                 Image(systemName: "xmark.circle.fill")
@@ -130,26 +144,26 @@ public struct BrowseView: View {
                     HStack {
                         HStack(spacing: 2) {
                             Button {
-                                feedSort = "popular"
+                                store.browseFeedSort = "popular"
                                 Haptics.selection()
                             } label: {
                                 Text("Popular")
                                     .font(.caption.weight(.semibold))
-                                    .foregroundStyle(feedSort == "popular" ? p.text : p.textMuted)
+                                    .foregroundStyle(store.browseFeedSort == "popular" ? p.text : p.textMuted)
                                     .padding(.horizontal, 14)
                                     .padding(.vertical, 6)
-                                    .background(feedSort == "popular" ? p.surface3 : Color.clear, in: Capsule())
+                                    .background(store.browseFeedSort == "popular" ? p.surface3 : Color.clear, in: Capsule())
                             }
                             Button {
-                                feedSort = "latest"
+                                store.browseFeedSort = "latest"
                                 Haptics.selection()
                             } label: {
                                 Text("Latest")
                                     .font(.caption.weight(.semibold))
-                                    .foregroundStyle(feedSort == "latest" ? p.text : p.textMuted)
+                                    .foregroundStyle(store.browseFeedSort == "latest" ? p.text : p.textMuted)
                                     .padding(.horizontal, 14)
                                     .padding(.vertical, 6)
-                                    .background(feedSort == "latest" ? p.surface3 : Color.clear, in: Capsule())
+                                    .background(store.browseFeedSort == "latest" ? p.surface3 : Color.clear, in: Capsule())
                             }
                         }
                         .padding(3)
@@ -185,7 +199,7 @@ public struct BrowseView: View {
                         }
 
                         if store.isLoadingLiveFeed && activeLiveSource != nil {
-                            ProgressView("Fetching from \(selectedMainSourceName)...")
+                            ProgressView("Fetching from \(store.browseSelectedSourceName)...")
                                 .padding(.vertical, 32)
                         } else if let err = store.liveFeedError, activeLiveSource != nil {
                             VStack(spacing: 10) {
@@ -212,10 +226,10 @@ public struct BrowseView: View {
                 }
             }
         }
-        .onChange(of: selectedMainSourceName) { _, _ in
+        .onChange(of: store.browseSelectedSourceName) { _, _ in
             triggerLiveFetchIfNeeded()
         }
-        .onChange(of: feedSort) { _, _ in
+        .onChange(of: store.browseFeedSort) { _, _ in
             if activeLiveSource != nil {
                 triggerLiveFetchIfNeeded()
             }
@@ -256,6 +270,11 @@ public struct BrowseView: View {
                         .accessibilityIdentifier("repo-import-js-btn")
 
                         Button {
+                            editingSourceId = nil
+                            jsSourceName = ""
+                            jsSourceBaseUrl = ""
+                            jsSourceScript = JavaScriptSourceProvider.starterTemplateJS
+                            jsSourceNSFW = false
                             showJSEditor = true
                         } label: {
                             Label("Write / Paste Custom JS Source", systemImage: "chevron.left.forwardslash.chevron.right")
@@ -319,6 +338,18 @@ public struct BrowseView: View {
                                 Button("Remove", role: .destructive) {
                                     store.removeSource(src.id)
                                 }
+                                if !src.scriptBody.isEmpty || src.runtime == "GenesisJS" {
+                                    Button("Edit JS") {
+                                        editingSourceId = src.id
+                                        jsSourceName = src.name
+                                        jsSourceBaseUrl = src.baseUrl
+                                        jsSourceScript = src.scriptBody.isEmpty ? JavaScriptSourceProvider.starterTemplateJS : src.scriptBody
+                                        jsSourceNSFW = src.isNSFW
+                                        showManageReposSheet = false
+                                        showJSEditor = true
+                                    }
+                                    .tint(.orange)
+                                }
                                 if !src.isMain {
                                     Button("Pin Main") {
                                         store.pinMainSource(src.id)
@@ -353,6 +384,9 @@ public struct BrowseView: View {
                     }
                 }
             }
+        }
+        .sheet(isPresented: $showJSEditor) {
+            customJSEditorSheet(palette: p)
         }
         .fileImporter(
             isPresented: $showCBZImporter,
@@ -420,12 +454,25 @@ public struct BrowseView: View {
             .buttonStyle(.plain)
             .accessibilityIdentifier("sources-local-btn")
 
-            HStack {
+            HStack(spacing: 10) {
                 Text("REPO SOURCES")
                     .font(.caption2.weight(.semibold))
                     .tracking(0.8)
                     .foregroundStyle(p.textMuted)
                 Spacer()
+                Button {
+                    Task { await store.checkForSourceUpdates() }
+                } label: {
+                    if store.isCheckingSourceUpdates {
+                        ProgressView().scaleEffect(0.75)
+                    } else {
+                        Label("Updates", systemImage: "arrow.triangle.2.circlepath")
+                            .font(.footnote.weight(.semibold))
+                    }
+                }
+                .foregroundStyle(p.textMuted)
+                .accessibilityIdentifier("sources-check-updates-btn")
+
                 Button("Add") { showRepoSheet = true }
                     .font(.footnote.weight(.semibold))
                     .foregroundStyle(p.actionText)
@@ -435,10 +482,49 @@ public struct BrowseView: View {
                 }
                 .font(.footnote.weight(.semibold))
                 .foregroundStyle(p.textMuted)
-                .padding(.leading, 8)
                 .accessibilityIdentifier("sources-manage-btn")
             }
             .padding(.top, 4)
+
+            if !store.availableSourceUpdates.isEmpty {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        Text("\(store.availableSourceUpdates.count) Source Update(s) Available")
+                            .font(.caption.weight(.bold))
+                            .foregroundStyle(p.text)
+                        Spacer()
+                        Button("Update All") {
+                            store.updateAllSources()
+                        }
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(p.actionText)
+                    }
+                    ForEach(store.availableSourceUpdates) { cand in
+                        HStack {
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text(cand.sourceName)
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(p.text)
+                                Text("v\(cand.currentVersion) -> v\(cand.latestVersion) · \(cand.reason)")
+                                    .font(.caption2)
+                                    .foregroundStyle(p.textMuted)
+                            }
+                            Spacer()
+                            Button("Update") {
+                                store.updateSource(cand)
+                            }
+                            .font(.caption2.weight(.bold))
+                            .foregroundStyle(p.onAction)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5)
+                            .background(p.action, in: Capsule())
+                        }
+                    }
+                }
+                .padding(12)
+                .background(p.surface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(p.action.opacity(0.4), lineWidth: 1))
+            }
 
             HStack(spacing: 8) {
                 Image(systemName: "magnifyingglass").foregroundStyle(p.textMuted)
@@ -494,7 +580,7 @@ public struct BrowseView: View {
                     }
                     .contentShape(Rectangle())
                     .onTapGesture {
-                        selectedMainSourceName = mainSrc.name
+                        store.browseSelectedSourceName = mainSrc.name
                         store.browseSubTab = "search"
                     }
 
@@ -549,7 +635,7 @@ public struct BrowseView: View {
                     }
                     .contentShape(Rectangle())
                     .onTapGesture {
-                        selectedMainSourceName = src.name
+                        store.browseSelectedSourceName = src.name
                         store.browseSubTab = "search"
                     }
 
@@ -667,22 +753,23 @@ public struct BrowseView: View {
     }
 
     private func filterSheet(palette p: GenesisPalette) -> some View {
-        NavigationStack {
+        @Bindable var bindableStore = store
+        return NavigationStack {
             Form {
                 Section("Upload Date & Recency") {
-                    Picker("Date", selection: $filterDate) {
+                    Picker("Date", selection: $bindableStore.browseFilterDate) {
                         ForEach(["Any time", "Today", "Last 7 days", "Recently Added"], id: \.self) { Text($0) }
                     }
                     .pickerStyle(.segmented)
                 }
                 Section("Publication Status") {
-                    Picker("Status", selection: $filterStatus) {
+                    Picker("Status", selection: $bindableStore.browseFilterStatus) {
                         ForEach(["Any", "Ongoing", "Completed"], id: \.self) { Text($0) }
                     }
                     .pickerStyle(.segmented)
                 }
                 Section("Tags & Genres") {
-                    Picker("Genre", selection: $filterGenre) {
+                    Picker("Genre", selection: $bindableStore.browseFilterGenre) {
                         Text("Any").tag("")
                         ForEach(["Dark Fantasy", "Action", "Mystery", "Cyberpunk", "Slice of Life", "Romance", "Adventure"], id: \.self) {
                             Text($0).tag($0)
@@ -690,7 +777,7 @@ public struct BrowseView: View {
                     }
                 }
                 Section("Themes") {
-                    Picker("Theme", selection: $filterTheme) {
+                    Picker("Theme", selection: $bindableStore.browseFilterTheme) {
                         Text("Any").tag("")
                         ForEach(["Post-Apocalyptic", "Knights", "Maritime", "Noir", "Cozy"], id: \.self) {
                             Text($0).tag($0)
@@ -703,10 +790,10 @@ public struct BrowseView: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Reset") {
-                        filterStatus = "Any"
-                        filterGenre = ""
-                        filterTheme = ""
-                        filterDate = "Any time"
+                        store.browseFilterStatus = "Any"
+                        store.browseFilterGenre = ""
+                        store.browseFilterTheme = ""
+                        store.browseFilterDate = "Any time"
                         triggerLiveFetchIfNeeded()
                     }
                 }
@@ -723,8 +810,8 @@ public struct BrowseView: View {
     // MARK: - Live Source Helpers & Custom JS Editor
 
     private var activeLiveSource: SourceConfigRecord? {
-        guard selectedMainSourceName != "All Sources",
-              let src = store.sources.first(where: { $0.name == selectedMainSourceName && $0.isInstalled }),
+        guard store.browseSelectedSourceName != "All Sources",
+              let src = store.sources.first(where: { $0.name == store.browseSelectedSourceName && $0.isInstalled }),
               store.sourceEngine.canFetchLive(source: src)
         else { return nil }
         return src
@@ -732,14 +819,14 @@ public struct BrowseView: View {
 
     private func triggerLiveFetchIfNeeded() {
         guard let src = activeLiveSource else { return }
-        let sort: SourceFeedSort = feedSort == "latest" ? .latest : .popular
+        let sort: SourceFeedSort = store.browseFeedSort == "latest" ? .latest : .popular
         Task {
             await store.fetchLiveFeed(
                 source: src,
-                query: searchQuery,
+                query: store.browseSearchQuery,
                 sort: sort,
-                status: filterStatus,
-                genre: filterGenre
+                status: store.browseFilterStatus,
+                genre: store.browseFilterGenre
             )
         }
     }
@@ -781,20 +868,34 @@ public struct BrowseView: View {
                         .frame(minHeight: 280)
                 }
             }
-            .navigationTitle("Custom JS Source")
+            .navigationTitle(editingSourceId == nil ? "Custom JS Source" : "Edit Source Script")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { showJSEditor = false }
+                    Button("Cancel") {
+                        editingSourceId = nil
+                        showJSEditor = false
+                    }
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Install") {
-                        store.createCustomJSSource(
-                            name: jsSourceName,
-                            baseUrl: jsSourceBaseUrl,
-                            scriptBody: jsSourceScript,
-                            isNSFW: jsSourceNSFW
-                        )
+                    Button(editingSourceId == nil ? "Install" : "Save") {
+                        if let existingId = editingSourceId {
+                            store.updateCustomJSSource(
+                                id: existingId,
+                                name: jsSourceName,
+                                baseUrl: jsSourceBaseUrl,
+                                scriptBody: jsSourceScript,
+                                isNSFW: jsSourceNSFW
+                            )
+                        } else {
+                            store.createCustomJSSource(
+                                name: jsSourceName,
+                                baseUrl: jsSourceBaseUrl,
+                                scriptBody: jsSourceScript,
+                                isNSFW: jsSourceNSFW
+                            )
+                        }
+                        editingSourceId = nil
                         jsSourceName = ""
                         jsSourceBaseUrl = ""
                         showJSEditor = false

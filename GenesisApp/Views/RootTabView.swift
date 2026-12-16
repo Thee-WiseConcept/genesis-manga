@@ -25,20 +25,27 @@ public struct RootTabView: View {
         ZStack(alignment: .bottom) {
             p.canvas.ignoresSafeArea()
 
+            // Keep active tab mounted so Search results, filters, and scroll position persist cleanly
+            Group {
+                switch store.activeTab {
+                case .home: HomeView()
+                case .library: LibraryView()
+                case .browse: BrowseView()
+                case .history: HistoryView()
+                case .settings: SettingsView()
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .opacity(store.detailManga == nil ? 1 : 0)
+            .allowsHitTesting(store.detailManga == nil)
+            .accessibilityHidden(store.detailManga != nil)
+
             if let detail = store.detailManga {
                 MangaDetailView(manga: detail)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(p.canvas.ignoresSafeArea())
                     .transition(.move(edge: .trailing).combined(with: .opacity))
-            } else {
-                Group {
-                    switch store.activeTab {
-                    case .home: HomeView()
-                    case .library: LibraryView()
-                    case .browse: BrowseView()
-                    case .history: HistoryView()
-                    case .settings: SettingsView()
-                    }
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .zIndex(1)
             }
 
             // Floating Liquid Glass Chrome (Mini Now-Reading Bar + Capsule Tab Bar)
@@ -50,6 +57,7 @@ public struct RootTabView: View {
             }
             .padding(.horizontal, 16)
             .padding(.bottom, 10)
+            .zIndex(2)
 
             if let toast = store.toastMessage {
                 Text(toast)
@@ -62,6 +70,7 @@ public struct RootTabView: View {
                     .shadow(color: .black.opacity(0.45), radius: 14, y: 6)
                     .padding(.bottom, showNowReadingMiniBar ? 148 : 82)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
+                    .zIndex(3)
             }
         }
         .animation(.spring(duration: 0.28), value: store.detailManga?.id)

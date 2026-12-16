@@ -1,0 +1,486 @@
+import Foundation
+
+public enum BuiltInSources {
+    public static let weebCentralJS = """
+    var source = {
+      id: "src-weebcentral",
+      name: "WeebCentral",
+      baseUrl: "https://weebcentral.com",
+      language: "EN",
+      version: "2.0.0",
+      isNSFW: false,
+
+      getPopular: function(page) {
+        return this._fetch(this.baseUrl + "/search/data?limit=24&sort=Popularity&order=Descending&display_mode=Full%20Display");
+      },
+
+      getLatest: function(page) {
+        return this._fetch(this.baseUrl + "/search/data?limit=24&sort=Latest%20Updates&order=Descending&display_mode=Full%20Display");
+      },
+
+      search: function(query, page) {
+        var q = genesis.encodeURIComponent(query || "");
+        var url = this.baseUrl + "/search/data?limit=24&sort=Best%20Match&order=Descending&display_mode=Full%20Display&text=" + q;
+        return this._fetch(url);
+      },
+
+      _fetch: function(url) {
+        var html = genesis.httpGet(url, { "Referer": this.baseUrl + "/" });
+        if (!html) return [];
+        var cards = html.split('<article class="bg-base-300');
+        var out = [];
+        var seen = {};
+        for (var i = 1; i < cards.length; i++) {
+          var block = cards[i];
+          var linkHits = genesis.matchAll(block, 'href="(https://weebcentral\\\\.com/series/([A-Z0-9]+)/([^"]+))"');
+          if (!linkHits.length) continue;
+          var seriesUrl = linkHits[0][1];
+          var sid = linkHits[0][2];
+          if (seen[sid]) continue;
+          seen[sid] = true;
+
+          var slugTitle = linkHits[0][3].replace(/-/g, " ");
+          var titleHits = genesis.matchAll(block, 'alt="([^"]+) cover"');
+          var rawTitle = titleHits.length ? genesis.decodeHTML(titleHits[0][1]) : slugTitle;
+          var imgHits = genesis.matchAll(block, 'src="(https://temp\\\\.compsci88\\\\.com/cover/[^"]+)"');
+          var cover = imgHits.length ? imgHits[0][1] : ("https://temp.compsci88.com/cover/fallback/" + sid + ".jpg");
+
+          out.push({
+            id: sid,
+            url: seriesUrl,
+            siteUrl: seriesUrl,
+            title: rawTitle,
+            coverUrl: cover,
+            author: "WeebCentral",
+            status: "Ongoing",
+            genres: []
+          });
+        }
+        return out;
+      },
+
+      getChapters: function(mangaUrl, mangaId) {
+        var sid = String(mangaId || "").split("::").pop();
+        if (!sid || sid.indexOf("http") === 0) {
+          var m = genesis.matchAll(mangaUrl || "", "/series/([A-Z0-9]+)");
+          if (m.length) sid = m[0][1];
+        }
+        var chListUrl = this.baseUrl + "/series/" + sid + "/full-chapter-list";
+        var html = genesis.httpGet(chListUrl, { "Referer": mangaUrl || (this.baseUrl + "/") });
+        var hits = genesis.matchAll(html, 'href="(/chapters/[A-Z0-9]+)"[^>]*>[\\\\s\\\\S]*?<span[^>]*>([^<]+)</span>');
+        var out = [];
+        for (var i = 0; i < hits.length; i++) {
+          var path = hits[i][1];
+          var label = genesis.stripTags(hits[i][2]) || ("Chapter " + (hits.length - i));
+          var numHits = label.match(/([0-9]+(?:\\\\.[0-9]+)?)/);
+          out.push({
+            id: path.replace("/chapters/", ""),
+            url: this.baseUrl + path,
+            name: label,
+            chapterNumber: numHits ? parseFloat(numHits[1]) : (hits.length - i),
+            scanlator: "WeebCentral"
+          });
+        }
+        return out;
+      },
+
+      getPages: function(chapterUrl, chapterId) {
+        var base = chapterUrl && chapterUrl.indexOf("http") === 0 ? chapterUrl : (this.baseUrl + "/chapters/" + chapterId);
+        var imgFeed = base.replace(/\\/+$/, "") + "/images?is_prev=False&current_page=1&reading_style=long_strip";
+        var html = genesis.httpGet(imgFeed, { "Referer": base });
+        var hits = genesis.matchAll(html, '<img[^>]*src="(https://[^"]+)"');
+        var out = [];
+        for (var i = 0; i < hits.length; i++) {
+          var imgUrl = hits[i][1];
+          if (imgUrl.indexOf("/static/") !== -1) continue;
+          out.push({
+            index: out.length + 1,
+            imageUrl: imgUrl,
+            headers: { "Referer": this.baseUrl + "/" }
+          });
+        }
+        return out;
+      }
+    };
+    """
+
+    public static let mangaPillJS = """
+    var source = {
+      id: "src-mangapill",
+      name: "MangaPill",
+      baseUrl: "https://mangapill.com",
+      language: "EN",
+      version: "2.0.0",
+      isNSFW: false,
+
+      getPopular: function(page) {
+        return this._parseGrid(this.baseUrl + "/mangas/new");
+      },
+
+      getLatest: function(page) {
+        return this._parseGrid(this.baseUrl + "/mangas/new");
+      },
+
+      search: function(query, page) {
+        var q = genesis.encodeURIComponent(query || "");
+        if (!q) return this.getPopular(page);
+        return this._parseGrid(this.baseUrl + "/search?q=" + q);
+      },
+
+      _parseGrid: function(url) {
+        var html = genesis.httpGet(url, { "Referer": this.baseUrl + "/" });
+        if (!html) return [];
+        var hits = genesis.matchAll(
+          html,
+          '<a href="(/manga/[^"]+)"[^>]*class="relative block">[\\\\s\\\\S]*?data-src="([^"]+)"[\\\\s\\\\S]*?<div class="mt-3 font-black[^>]*>([^<]+)</div>'
+        );
+        var out = [];
+        var seen = {};
+        for (var i = 0; i < hits.length; i++) {
+          var path = hits[i][1];
+          if (seen[path]) continue;
+          seen[path] = true;
+          out.push({
+            id: path,
+            url: this.baseUrl + path,
+            siteUrl: this.baseUrl + path,
+            title: genesis.decodeHTML(hits[i][3]).trim(),
+            coverUrl: hits[i][2],
+            author: "MangaPill",
+            status: "Ongoing",
+            genres: []
+          });
+        }
+        return out;
+      },
+
+      getChapters: function(mangaUrl, mangaId) {
+        var target = mangaUrl && mangaUrl.indexOf("http") === 0 ? mangaUrl : (this.baseUrl + mangaId);
+        var html = genesis.httpGet(target, { "Referer": this.baseUrl + "/" });
+        var hits = genesis.matchAll(html, 'href="(/chapters/[^"]+)"[^>]*>([^<]+)</a>');
+        var out = [];
+        var seen = {};
+        for (var i = 0; i < hits.length; i++) {
+          var path = hits[i][1];
+          if (seen[path]) continue;
+          seen[path] = true;
+          var label = genesis.decodeHTML(hits[i][2]).trim() || ("Chapter " + (hits.length - i));
+          var numHits = label.match(/([0-9]+(?:\\\\.[0-9]+)?)/);
+          out.push({
+            id: path,
+            url: this.baseUrl + path,
+            name: label,
+            chapterNumber: numHits ? parseFloat(numHits[1]) : (hits.length - i),
+            scanlator: "MangaPill"
+          });
+        }
+        return out;
+      },
+
+      getPages: function(chapterUrl, chapterId) {
+        var target = chapterUrl && chapterUrl.indexOf("http") === 0 ? chapterUrl : (this.baseUrl + chapterId);
+        var html = genesis.httpGet(target, { "Referer": this.baseUrl + "/" });
+        var hits = genesis.matchAll(html, '<img[^>]*data-src="(https://[^"]+)"');
+        var out = [];
+        for (var i = 0; i < hits.length; i++) {
+          out.push({
+            index: i + 1,
+            imageUrl: hits[i][1],
+            headers: { "Referer": this.baseUrl + "/" }
+          });
+        }
+        return out;
+      }
+    };
+    """
+
+    public static let mangaKatanaJS = """
+    var source = {
+      id: "src-mangakatana",
+      name: "MangaKatana",
+      baseUrl: "https://mangakatana.com",
+      language: "EN",
+      version: "2.0.0",
+      isNSFW: false,
+
+      getPopular: function(page) {
+        return this._parseList(this.baseUrl + "/manga/page/" + (page || 1));
+      },
+
+      getLatest: function(page) {
+        return this._parseList(this.baseUrl + "/latest/page/" + (page || 1));
+      },
+
+      search: function(query, page) {
+        var q = genesis.encodeURIComponent(query || "");
+        if (!q) return this.getPopular(page);
+        return this._parseList(this.baseUrl + "/?search=" + q + "&search_by=book_name");
+      },
+
+      _parseList: function(url) {
+        var html = genesis.httpGet(url, { "Referer": this.baseUrl + "/" });
+        if (!html) return [];
+        var items = html.split('<div class="item" data-genre=');
+        var out = [];
+        for (var i = 1; i < items.length; i++) {
+          var block = items[i];
+          var linkHits = genesis.matchAll(block, '<h3 class="title">[\\\\s\\\\S]*?<a href="(https://mangakatana\\\\.com/manga/[^"]+)"[^>]*>([^<]+)</a>');
+          if (!linkHits.length) continue;
+          var mangaUrl = linkHits[0][1];
+          var title = genesis.decodeHTML(linkHits[0][2]).trim();
+          var imgHits = genesis.matchAll(block, '<img[^>]*src="(https://mangakatana\\\\.com/imgs/cover/[^"]+)"');
+          var cover = imgHits.length ? imgHits[0][1] : "";
+          var status = block.indexOf("status completed") !== -1 ? "Completed" : "Ongoing";
+          out.push({
+            id: mangaUrl.replace(this.baseUrl + "/manga/", ""),
+            url: mangaUrl,
+            siteUrl: mangaUrl,
+            title: title,
+            coverUrl: cover,
+            author: "MangaKatana",
+            status: status,
+            genres: []
+          });
+        }
+        return out;
+      },
+
+      getChapters: function(mangaUrl, mangaId) {
+        var target = mangaUrl && mangaUrl.indexOf("http") === 0 ? mangaUrl : (this.baseUrl + "/manga/" + mangaId);
+        var html = genesis.httpGet(target, { "Referer": this.baseUrl + "/" });
+        var hits = genesis.matchAll(html, '<a href="(https://mangakatana\\\\.com/manga/[^"/]+/c[^"]+)"[^>]*>([^<]+)</a>');
+        var out = [];
+        var seen = {};
+        for (var i = 0; i < hits.length; i++) {
+          var chUrl = hits[i][1];
+          if (seen[chUrl]) continue;
+          seen[chUrl] = true;
+          var label = genesis.decodeHTML(hits[i][2]).trim() || ("Chapter " + (hits.length - i));
+          var numHits = label.match(/([0-9]+(?:\\\\.[0-9]+)?)/);
+          out.push({
+            id: chUrl,
+            url: chUrl,
+            name: label,
+            chapterNumber: numHits ? parseFloat(numHits[1]) : (hits.length - i),
+            scanlator: "MangaKatana"
+          });
+        }
+        return out;
+      },
+
+      getPages: function(chapterUrl, chapterId) {
+        var html = genesis.httpGet(chapterUrl, { "Referer": this.baseUrl + "/" });
+        var arrHits = genesis.matchAll(html, "var\\\\s+(?:thzq|ytaw|htnc)\\\\s*=\\\\s*\\\\[([^\\\\]]+)\\\\]");
+        if (!arrHits.length) return [];
+        var urlHits = genesis.matchAll(arrHits[0][1], "'(https://[^']+)'");
+        var out = [];
+        for (var i = 0; i < urlHits.length; i++) {
+          out.push({
+            index: i + 1,
+            imageUrl: urlHits[i][1],
+            headers: { "Referer": this.baseUrl + "/" }
+          });
+        }
+        return out;
+      }
+    };
+    """
+
+    public static let dynastyScansJS = """
+    var source = {
+      id: "src-dynastyscans",
+      name: "DynastyScans",
+      baseUrl: "https://dynasty-scans.com",
+      language: "EN",
+      version: "2.0.0",
+      isNSFW: false,
+
+      getPopular: function(page) {
+        return this.getLatest(page);
+      },
+
+      getLatest: function(page) {
+        var raw = genesis.httpGet(this.baseUrl + "/chapters/added.json", { "Accept": "application/json" });
+        if (!raw) return [];
+        var data = JSON.parse(raw);
+        var chapters = data.chapters || [];
+        var out = [];
+        var seen = {};
+        for (var i = 0; i < chapters.length && out.length < 25; i++) {
+          var ch = chapters[i];
+          var seriesTag = null;
+          var tags = ch.tags || [];
+          for (var j = 0; j < tags.length; j++) {
+            if (tags[j].type === "Series") {
+              seriesTag = tags[j];
+              break;
+            }
+          }
+          var slug = seriesTag ? seriesTag.permalink : null;
+          var title = seriesTag ? seriesTag.name : ch.series;
+          if (!slug || !title || seen[slug]) continue;
+          seen[slug] = true;
+          out.push({
+            id: slug,
+            url: this.baseUrl + "/series/" + slug + ".json",
+            siteUrl: this.baseUrl + "/series/" + slug,
+            title: title,
+            coverUrl: "",
+            author: "DynastyScans",
+            status: "Ongoing",
+            genres: ["Yuri"]
+          });
+        }
+        return out;
+      },
+
+      search: function(query, page) {
+        var q = (query || "").toLowerCase().trim();
+        if (!q) return this.getLatest(page);
+        var raw = genesis.httpGet(this.baseUrl + "/series.json", { "Accept": "application/json" });
+        if (!raw) return [];
+        var data = JSON.parse(raw);
+        var buckets = data.tags || [];
+        var out = [];
+        for (var b = 0; b < buckets.length && out.length < 25; b++) {
+          var bucket = buckets[b];
+          var keys = Object.keys(bucket);
+          for (var k = 0; k < keys.length && out.length < 25; k++) {
+            var arr = bucket[keys[k]] || [];
+            for (var i = 0; i < arr.length && out.length < 25; i++) {
+              var s = arr[i];
+              if (!s.name || s.name.toLowerCase().indexOf(q) === -1) continue;
+              out.push({
+                id: s.permalink,
+                url: this.baseUrl + "/series/" + s.permalink + ".json",
+                siteUrl: this.baseUrl + "/series/" + s.permalink,
+                title: s.name,
+                coverUrl: "",
+                author: "DynastyScans",
+                status: "Ongoing",
+                genres: []
+              });
+            }
+          }
+        }
+        return out;
+      },
+
+      getChapters: function(mangaUrl, mangaId) {
+        var slug = String(mangaId || "").split("::").pop();
+        var jsonUrl = (mangaUrl && mangaUrl.indexOf(".json") !== -1) ? mangaUrl : (this.baseUrl + "/series/" + slug + ".json");
+        var raw = genesis.httpGet(jsonUrl, { "Accept": "application/json" });
+        if (!raw) return [];
+        var data = JSON.parse(raw);
+        var items = data.taggings || [];
+        var out = [];
+        var counter = 0;
+        for (var i = items.length - 1; i >= 0; i--) {
+          var t = items[i];
+          if (!t.permalink) continue;
+          counter++;
+          var label = t.title || ("Chapter " + (items.length - i));
+          var numHits = label.match(/([0-9]+(?:\\\\.[0-9]+)?)/);
+          out.push({
+            id: t.permalink,
+            url: this.baseUrl + "/chapters/" + t.permalink + ".json",
+            name: label,
+            chapterNumber: numHits ? parseFloat(numHits[1]) : (items.length - i),
+            scanlator: "DynastyScans"
+          });
+        }
+        return out;
+      },
+
+      getPages: function(chapterUrl, chapterId) {
+        var slug = String(chapterId || "").split("::").pop();
+        var jsonUrl = (chapterUrl && chapterUrl.indexOf(".json") !== -1) ? chapterUrl : (this.baseUrl + "/chapters/" + slug + ".json");
+        var raw = genesis.httpGet(jsonUrl, { "Accept": "application/json" });
+        if (!raw) return [];
+        var data = JSON.parse(raw);
+        var pages = data.pages || [];
+        var base = this.baseUrl;
+        return pages.map(function(p, idx) {
+          var u = p.url || "";
+          return {
+            index: idx + 1,
+            imageUrl: u.indexOf("http") === 0 ? u : (base + u),
+            headers: { "Referer": base + "/" }
+          };
+        });
+      }
+    };
+    """
+
+    public static let all: [SourceConfigRecord] = [
+        SourceConfigRecord(
+            id: "src-mangadex",
+            name: "MangaDex",
+            repoName: "Official API v5",
+            language: "EN",
+            version: "2.0.0",
+            runtime: "MANGADEX",
+            baseUrl: "https://mangadex.org",
+            isNSFW: false,
+            isMain: true,
+            isInstalled: true,
+            accentHex: "#E85D26"
+        ),
+        SourceConfigRecord(
+            id: "src-weebcentral",
+            name: "WeebCentral",
+            repoName: "Genesis Built-in JS",
+            language: "EN",
+            version: "2.0.0",
+            runtime: "GenesisJS",
+            baseUrl: "https://weebcentral.com",
+            isNSFW: false,
+            isMain: false,
+            isInstalled: true,
+            accentHex: "#3B82F6",
+            scriptBody: weebCentralJS
+        ),
+        SourceConfigRecord(
+            id: "src-mangapill",
+            name: "MangaPill",
+            repoName: "Genesis Built-in JS",
+            language: "EN",
+            version: "2.0.0",
+            runtime: "GenesisJS",
+            baseUrl: "https://mangapill.com",
+            isNSFW: false,
+            isMain: false,
+            isInstalled: true,
+            accentHex: "#F59E0B",
+            scriptBody: mangaPillJS
+        ),
+        SourceConfigRecord(
+            id: "src-mangakatana",
+            name: "MangaKatana",
+            repoName: "Genesis Built-in JS",
+            language: "EN",
+            version: "2.0.0",
+            runtime: "GenesisJS",
+            baseUrl: "https://mangakatana.com",
+            isNSFW: false,
+            isMain: false,
+            isInstalled: true,
+            accentHex: "#EC4899",
+            scriptBody: mangaKatanaJS
+        ),
+        SourceConfigRecord(
+            id: "src-dynastyscans",
+            name: "DynastyScans",
+            repoName: "Genesis Built-in JS",
+            language: "EN",
+            version: "2.0.0",
+            runtime: "GenesisJS",
+            baseUrl: "https://dynasty-scans.com",
+            isNSFW: false,
+            isMain: false,
+            isInstalled: true,
+            accentHex: "#8B5CF6",
+            scriptBody: dynastyScansJS
+        )
+    ]
+}

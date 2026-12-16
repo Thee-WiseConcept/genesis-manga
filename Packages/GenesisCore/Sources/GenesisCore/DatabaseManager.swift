@@ -111,6 +111,30 @@ public final class DatabaseManager: Sendable {
             }
             try db.execute(sql: "UPDATE source_config SET runtime = 'MANGADEX' WHERE id = 'src-mangadex'")
         }
+
+        migrator.registerMigration("v3_popular_sources") { db in
+            try db.alter(table: "source_config") { t in
+                t.add(column: "repoUrl", .text).notNull().defaults(to: "")
+            }
+            try db.execute(
+                sql: "DELETE FROM source_config WHERE baseUrl LIKE '%.example%' OR baseUrl LIKE '%.local%'"
+            )
+            let hasMain = try Bool.fetchOne(
+                db,
+                sql: "SELECT EXISTS(SELECT 1 FROM source_config WHERE isInstalled = 1 AND isMain = 1)"
+            ) ?? false
+
+            for var src in BuiltInSources.all {
+                if hasMain && src.id == "src-mangadex" {
+                    src.isMain = false
+                }
+                if let existing = try SourceConfigRecord.fetchOne(db, key: src.id) {
+                    src.isMain = existing.isMain
+                    src.isInstalled = existing.isInstalled
+                }
+                try src.save(db)
+            }
+        }
         try migrator.migrate(dbQueue)
     }
 
@@ -159,15 +183,7 @@ public final class DatabaseManager: Sendable {
             ]
             for cat in categories { try cat.insert(db) }
 
-            let sources: [SourceConfigRecord] = [
-                SourceConfigRecord(id: "src-mangadex", name: "MangaDex", repoName: "Official API v5", language: "EN", version: "V5", runtime: "MANGADEX", baseUrl: "https://mangadex.org", isNSFW: false, isMain: true, isInstalled: true, accentHex: "#E85D26"),
-                SourceConfigRecord(id: "src-harbor", name: "HarborScans", repoName: "Genesis JS", language: "EN", version: "V1.2.4", runtime: "JS RUNTIME", baseUrl: "https://harborscans.example", isNSFW: false, isMain: false, isInstalled: true, accentHex: "#0EA5E9"),
-                SourceConfigRecord(id: "src-bloom", name: "BloomPress", repoName: "Genesis JS", language: "EN, JP", version: "V1.1.0", runtime: "JS RUNTIME", baseUrl: "https://bloompress.example", isNSFW: false, isMain: false, isInstalled: true, accentHex: "#EC4899"),
-                SourceConfigRecord(id: "src-komga", name: "Komga Home NAS", repoName: "Self-Hosted", language: "LAN", version: "V1.14.0", runtime: "KOMGA API", baseUrl: "https://komga.local", isNSFW: false, isMain: false, isInstalled: true, accentHex: "#6366F1"),
-                SourceConfigRecord(id: "src-opds", name: "Public Archive OPDS", repoName: "OPDS Catalog", language: "ALL", version: "V1.0.2", runtime: "OPDS", baseUrl: "https://opds.example", isNSFW: false, isMain: false, isInstalled: true, accentHex: "#10B981"),
-                SourceConfigRecord(id: "src-wardnine", name: "WardNine Seinen", repoName: "Keiyoushi", language: "EN", version: "V1.4.8", runtime: "SUWAYOMI", baseUrl: "https://wardnine.example", isNSFW: true, isMain: false, isInstalled: true, accentHex: "#A855F7")
-            ]
-            for src in sources { try src.insert(db) }
+            for src in BuiltInSources.all { try src.insert(db) }
 
             let manga: [MangaRecord] = [
                 MangaRecord(
@@ -568,6 +584,7 @@ public final class DatabaseManager: Sendable {
         runtime: String = "GenesisJS",
         language: String = "EN",
         isNSFW: Bool = false,
+        repoUrl: String = "",
         scriptUrl: String = "",
         scriptBody: String = ""
     ) throws -> SourceConfigRecord {
@@ -587,6 +604,7 @@ public final class DatabaseManager: Sendable {
             isMain: false,
             isInstalled: true,
             accentHex: "#FF3B5C",
+            repoUrl: repoUrl,
             scriptUrl: scriptUrl,
             scriptBody: scriptBody
         )
@@ -599,6 +617,28 @@ public final class DatabaseManager: Sendable {
     public func upsertSource(_ source: SourceConfigRecord) throws {
         try dbQueue.write { db in
             try source.save(db)
+        }
+    }
+
+    public func updateSourceInPlace(
+        id: String,
+        version: String? = nil,
+        scriptBody: String? = nil,
+        scriptUrl: String? = nil,
+        baseUrl: String? = nil,
+        name: String? = nil,
+        isNSFW: Bool? = nil
+    ) throws {
+        try dbQueue.write { db in
+            if var src = try SourceConfigRecord.fetchOne(db, key: id) {
+                if let version { src.version = version }
+                if let scriptBody { src.scriptBody = scriptBody }
+                if let scriptUrl { src.scriptUrl = scriptUrl }
+                if let baseUrl { src.baseUrl = baseUrl }
+                if let name, !name.isEmpty { src.name = name }
+                if let isNSFW { src.isNSFW = isNSFW }
+                try src.update(db)
+            }
         }
     }
 
