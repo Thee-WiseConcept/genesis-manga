@@ -128,11 +128,41 @@ public final class DatabaseManager: Sendable {
                 if hasMain && src.id == "src-mangadex" {
                     src.isMain = false
                 }
-                if let existing = try SourceConfigRecord.fetchOne(db, key: src.id) {
-                    src.isMain = existing.isMain
-                    src.isInstalled = existing.isInstalled
+                if let row = try Row.fetchOne(
+                    db,
+                    sql: "SELECT isMain, isInstalled FROM source_config WHERE id = ?",
+                    arguments: [src.id]
+                ) {
+                    src.isMain = row["isMain"]
+                    src.isInstalled = row["isInstalled"]
                 }
-                try src.save(db)
+                try db.execute(
+                    sql: """
+                    INSERT INTO source_config (
+                        id, name, repoName, language, version, runtime, baseUrl,
+                        isNSFW, isMain, isInstalled, accentHex, scriptUrl, scriptBody, repoUrl
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(id) DO UPDATE SET
+                        name = excluded.name,
+                        repoName = excluded.repoName,
+                        language = excluded.language,
+                        version = excluded.version,
+                        runtime = excluded.runtime,
+                        baseUrl = excluded.baseUrl,
+                        isNSFW = excluded.isNSFW,
+                        isMain = excluded.isMain,
+                        isInstalled = excluded.isInstalled,
+                        accentHex = excluded.accentHex,
+                        scriptUrl = excluded.scriptUrl,
+                        scriptBody = excluded.scriptBody,
+                        repoUrl = excluded.repoUrl
+                    """,
+                    arguments: [
+                        src.id, src.name, src.repoName, src.language, src.version,
+                        src.runtime, src.baseUrl, src.isNSFW, src.isMain, src.isInstalled,
+                        src.accentHex, src.scriptUrl, src.scriptBody, src.repoUrl
+                    ]
+                )
             }
         }
 
@@ -145,13 +175,30 @@ public final class DatabaseManager: Sendable {
                 t.add(column: "localFolderPath", .text)
             }
             for var src in BuiltInSources.all {
-                if let existing = try SourceConfigRecord.fetchOne(db, key: src.id) {
-                    src.isMain = existing.isMain
-                    src.isInstalled = existing.isInstalled
-                    if !existing.repoUrl.isEmpty {
-                        src.repoUrl = existing.repoUrl
+                if let row = try Row.fetchOne(
+                    db,
+                    sql: "SELECT isMain, isInstalled, repoUrl FROM source_config WHERE id = ?",
+                    arguments: [src.id]
+                ) {
+                    src.isMain = row["isMain"]
+                    src.isInstalled = row["isInstalled"]
+                    let existingRepoUrl: String = row["repoUrl"]
+                    if !existingRepoUrl.isEmpty {
+                        src.repoUrl = existingRepoUrl
                     }
-                    try src.save(db)
+                    try db.execute(
+                        sql: """
+                        UPDATE source_config SET
+                            name = ?, repoName = ?, language = ?, version = ?, runtime = ?, baseUrl = ?,
+                            isNSFW = ?, isMain = ?, isInstalled = ?, accentHex = ?, scriptUrl = ?, scriptBody = ?, repoUrl = ?
+                        WHERE id = ?
+                        """,
+                        arguments: [
+                            src.name, src.repoName, src.language, src.version, src.runtime, src.baseUrl,
+                            src.isNSFW, src.isMain, src.isInstalled, src.accentHex, src.scriptUrl, src.scriptBody, src.repoUrl,
+                            src.id
+                        ]
+                    )
                 }
             }
         }
