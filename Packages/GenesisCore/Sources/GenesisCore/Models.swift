@@ -747,3 +747,69 @@ public struct RepoIndexManifest: Codable, Hashable, Sendable {
         self.sources = try c.decodeIfPresent([RepoIndexEntry].self, forKey: .sources) ?? []
     }
 }
+
+public struct TrackerLinkRecord: Codable, FetchableRecord, PersistableRecord, TableRecord, Identifiable, Hashable, Sendable {
+    public static let databaseTableName = "tracker_link"
+
+    public var id: String
+    public var mangaId: String
+    public var service: String // "anilist" | "mal"
+    public var remoteMediaId: Int
+    public var remoteTitle: String
+    public var lastSyncedChapter: Double
+    public var updatedAt: Date
+
+    public init(
+        id: String = UUID().uuidString,
+        mangaId: String,
+        service: String,
+        remoteMediaId: Int,
+        remoteTitle: String,
+        lastSyncedChapter: Double = 0,
+        updatedAt: Date = Date()
+    ) {
+        self.id = id
+        self.mangaId = mangaId
+        self.service = service
+        self.remoteMediaId = remoteMediaId
+        self.remoteTitle = remoteTitle
+        self.lastSyncedChapter = lastSyncedChapter
+        self.updatedAt = updatedAt
+    }
+}
+
+public enum SourceHealthState: String, Codable, Sendable {
+    case healthy
+    case needsWebView
+    case failing
+    case untested
+}
+
+public struct SourceHealthReport: Codable, Hashable, Sendable, Identifiable {
+    public var id: String { sourceId }
+    public let sourceId: String
+    public let sourceName: String
+    public let state: SourceHealthState
+    public let itemCount: Int
+    public let latencyMs: Int
+    public let detail: String
+    public let checkedAt: Date
+
+    public init(
+        sourceId: String,
+        sourceName: String,
+        state: SourceHealthState,
+        itemCount: Int = 0,
+        latencyMs: Int = 0,
+        detail: String,
+        checkedAt: Date = Date()
+    ) {
+        self.sourceId = sourceId
+        self.sourceName = sourceName
+        self.state = state
+        self.itemCount = itemCount
+        self.latencyMs = latencyMs
+        self.detail = detail
+        self.checkedAt = checkedAt
+    }
+}

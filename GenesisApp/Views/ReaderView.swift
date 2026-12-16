@@ -26,6 +26,7 @@ public struct ReaderView: View {
     @State private var scrollDrivenByAppear = false
     @State private var pendingLandOnLastPage = false
     @State private var caughtUpVariant = Int.random(in: 0..<4)
+    @State private var volumeObserver = VolumeButtonObserver()
 
     public init(manga: MangaRecord) {
         self.manga = manga
@@ -149,6 +150,23 @@ public struct ReaderView: View {
         .onAppear {
             loadCBZIfNeeded()
             Task { await loadRemoteChapterIfNeeded() }
+            if store.volumeKeyNavigation {
+                volumeObserver.start { delta in
+                    stepPage(delta: delta)
+                }
+            }
+        }
+        .onDisappear {
+            volumeObserver.stop()
+        }
+        .onChange(of: store.volumeKeyNavigation) { _, enabled in
+            if enabled {
+                volumeObserver.start { delta in
+                    stepPage(delta: delta)
+                }
+            } else {
+                volumeObserver.stop()
+            }
         }
         .onChange(of: currentChapterNumber) { _, _ in
             remotePages = []
@@ -213,6 +231,8 @@ public struct ReaderView: View {
 
     @ViewBuilder
     private func readerCanvas(size: CGSize) -> some View {
+        let isLandscapeSpread = store.doublePageInLandscape && size.width > size.height && !store.readerMode.isContinuousVertical
+
         if store.readerMode.isContinuousVertical {
             ScrollViewReader { proxy in
                 ScrollView(.vertical, showsIndicators: false) {
@@ -285,15 +305,19 @@ public struct ReaderView: View {
                 totalPages: maxPagerPage,
                 isRightToLeft: store.readerMode.isRightToLeft,
                 allowsSwipe: store.readerNavigationMode.allowsSwipe,
-                contentVersion: cachedPageImages.count + (totalPages * 100) + (failedPages.count * 10) + (offlineImageURLs.count * 50) + (isLoadingRemote ? 1000 : 0) + (remoteError != nil ? 2000 : 0),
+                contentVersion: cachedPageImages.count + (totalPages * 100) + (failedPages.count * 10) + (offlineImageURLs.count * 50) + (isLandscapeSpread ? 4000 : 0) + (isLoadingRemote ? 1000 : 0) + (remoteError != nil ? 2000 : 0),
                 backgroundColor: uiBackgroundColor,
                 onTap: { pt, width in handlePageTap(at: pt, width: width) }
             ) { page in
-                pageOrBoundaryView(pageNumber: page)
+                pageOrBoundaryView(pageNumber: page, isSpread: isLandscapeSpread)
                     .onAppear {
                         if page >= 1 && page <= totalPages {
                             preloadCBZPage(number: page)
                             preloadRemotePage(number: page)
+                            if isLandscapeSpread && page + 1 <= totalPages {
+                                preloadCBZPage(number: page + 1)
+                                preloadRemotePage(number: page + 1)
+                            }
                         }
                     }
             }
@@ -301,7 +325,7 @@ public struct ReaderView: View {
         } else if store.readerTransitionStyle == .slide && store.readerNavigationMode.allowsSwipe {
             TabView(selection: $currentPage) {
                 ForEach(minPagerPage...maxPagerPage, id: \.self) { page in
-                    pageOrBoundaryView(pageNumber: page)
+                    pageOrBoundaryView(pageNumber: page, isSpread: isLandscapeSpread)
                         .contentShape(Rectangle())
                         .onTapGesture(coordinateSpace: .named("readerCanvas")) { location in
                             handlePageTap(at: location, width: size.width)
@@ -311,6 +335,10 @@ public struct ReaderView: View {
                             if page >= 1 && page <= totalPages {
                                 preloadCBZPage(number: page)
                                 preloadRemotePage(number: page)
+                                if isLandscapeSpread && page + 1 <= totalPages {
+                                    preloadCBZPage(number: page + 1)
+                                    preloadRemotePage(number: page + 1)
+                                }
                             }
                         }
                 }
@@ -319,7 +347,7 @@ public struct ReaderView: View {
             .environment(\.layoutDirection, store.readerMode.isRightToLeft ? .rightToLeft : .leftToRight)
         } else {
             // Instant transition or Tap-Only mode locks animated swipe transitions
-            pageOrBoundaryView(pageNumber: currentPage)
+            pageOrBoundaryView(pageNumber: currentPage, isSpread: isLandscapeSpread)
                 .contentShape(Rectangle())
                 .onTapGesture(coordinateSpace: .named("readerCanvas")) { location in
                     handlePageTap(at: location, width: size.width)
@@ -339,7 +367,7 @@ public struct ReaderView: View {
     }
 
     @ViewBuilder
-    private func pageOrBoundaryView(pageNumber: Int) -> some View {
+    private func pageOrBoundaryView(pageNumber: Int, isSpread: Bool = false) -> some View {
         if pageNumber < 1 {
             ZStack {
                 Color.black
@@ -367,6 +395,16 @@ public struct ReaderView: View {
                     accentColor: store.palette.action,
                     onBackToManga: { dismiss() }
                 )
+            }
+        } else if isSpread && pageNumber + 1 <= totalPages {
+            HStack(spacing: 2) {
+                if store.readerMode.isRightToLeft {
+                    pageView(pageNumber: pageNumber + 1)
+                    pageView(pageNumber: pageNumber)
+                } else {
+                    pageView(pageNumber: pageNumber)
+                    pageView(pageNumber: pageNumber + 1)
+                }
             }
         } else {
             pageView(pageNumber: pageNumber)
@@ -795,6 +833,32 @@ public struct ReaderView: View {
             }
             .tint(store.palette.action)
 
+            Toggle(isOn: $bindableStore.doublePageInLandscape) {
+                HStack(spacing: 14) {
+                    Image(systemName: "book.closed").frame(width: 22)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Two-Page Spread (Landscape)").font(.subheadline.weight(.semibold))
+                        Text(store.doublePageInLandscape ? "Side-by-side when rotated" : "Single page always").font(.caption).foregroundStyle(.gray)
+                    }
+                }
+                .foregroundStyle(.white)
+            }
+            .tint(store.palette.action)
+            .accessibilityIdentifier("reader-spread-toggle")
+
+            Toggle(isOn: $bindableStore.volumeKeyNavigation) {
+                HStack(spacing: 14) {
+                    Image(systemName: "speaker.wave.2").frame(width: 22)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Volume Button Page Turn").font(.subheadline.weight(.semibold))
+                        Text(store.volumeKeyNavigation ? "Hardware keys turn pages" : "Disabled").font(.caption).foregroundStyle(.gray)
+                    }
+                }
+                .foregroundStyle(.white)
+            }
+            .tint(store.palette.action)
+            .accessibilityIdentifier("reader-volume-toggle")
+
             Button {
                 openChapterWebsite()
             } label: {
@@ -936,11 +1000,26 @@ public struct ReaderView: View {
         }
     }
 
+    private var isWindowLandscape: Bool {
+        guard let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first else {
+            return false
+        }
+        let bounds = scene.coordinateSpace.bounds
+        return bounds.width > bounds.height
+    }
+
     private func stepPage(delta: Int) {
-        let next = currentPage + delta
+        let spreadStep = (store.doublePageInLandscape && !store.readerMode.isContinuousVertical && isWindowLandscape) ? 2 : 1
+        let effectiveDelta = delta > 0 ? spreadStep : -spreadStep
+        let next = currentPage + effectiveDelta
         if next >= 1 && next <= totalPages {
             withAnimation(.easeInOut(duration: 0.2)) {
                 currentPage = next
+            }
+        } else if delta > 0 && currentPage + 1 <= totalPages && spreadStep == 2 {
+            // Land on the final page instead of skipping past it
+            withAnimation(.easeInOut(duration: 0.2)) {
+                currentPage = totalPages
             }
         } else if next > totalPages {
             if hasNextChapter {
@@ -950,6 +1029,10 @@ public struct ReaderView: View {
                 withAnimation(.easeInOut(duration: 0.2)) {
                     currentPage = totalPages + 1
                 }
+            }
+        } else if delta < 0 && currentPage > 1 && spreadStep == 2 {
+            withAnimation(.easeInOut(duration: 0.2)) {
+                currentPage = 1
             }
         } else if next < 1 {
             if hasPreviousChapter {

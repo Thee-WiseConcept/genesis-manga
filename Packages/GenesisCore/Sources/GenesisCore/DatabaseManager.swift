@@ -155,11 +155,25 @@ public final class DatabaseManager: Sendable {
                 }
             }
         }
+
+        migrator.registerMigration("v5_trackers_and_migration") { db in
+            try db.create(table: "tracker_link") { t in
+                t.primaryKey("id", .text)
+                t.column("mangaId", .text).notNull().references("manga", onDelete: .cascade)
+                t.column("service", .text).notNull()
+                t.column("remoteMediaId", .integer).notNull()
+                t.column("remoteTitle", .text).notNull()
+                t.column("lastSyncedChapter", .double).notNull().defaults(to: 0)
+                t.column("updatedAt", .datetime).notNull()
+            }
+            try db.create(index: "idx_tracker_manga_service", on: "tracker_link", columns: ["mangaId", "service"], unique: true)
+        }
         try migrator.migrate(dbQueue)
     }
 
     public func clearAllData() throws {
         try dbQueue.write { db in
+            try TrackerLinkRecord.deleteAll(db)
             try ReadingSessionRecord.deleteAll(db)
             try CategoryMangaRecord.deleteAll(db)
             try ChapterRecord.deleteAll(db)
@@ -171,6 +185,7 @@ public final class DatabaseManager: Sendable {
 
     public func clearLibraryData() throws {
         try dbQueue.write { db in
+            try TrackerLinkRecord.deleteAll(db)
             try ReadingSessionRecord.deleteAll(db)
             try CategoryMangaRecord.deleteAll(db)
             try ChapterRecord.deleteAll(db)
@@ -734,6 +749,102 @@ public final class DatabaseManager: Sendable {
                 }
                 try manga.update(db)
             }
+        }
+    }
+
+    public func upsertTrackerLink(_ link: TrackerLinkRecord) throws {
+        try dbQueue.write { db in
+            try db.execute(
+                sql: "DELETE FROM tracker_link WHERE mangaId = ? AND service = ?",
+                arguments: [link.mangaId, link.service]
+            )
+            try link.save(db)
+        }
+    }
+
+    public func fetchTrackerLinks(mangaId: String) throws -> [TrackerLinkRecord] {
+        try dbQueue.read { db in
+            try TrackerLinkRecord
+                .filter(Column("mangaId") == mangaId)
+                .order(Column("service").asc)
+                .fetchAll(db)
+        }
+    }
+
+    public func deleteTrackerLink(mangaId: String, service: String) throws {
+        try dbQueue.write { db in
+            try db.execute(
+                sql: "DELETE FROM tracker_link WHERE mangaId = ? AND service = ?",
+                arguments: [mangaId, service]
+            )
+        }
+    }
+
+    @discardableResult
+    public func migrateManga(from sourceMangaId: String, to targetManga: MangaRecord, removeSource: Bool = true) throws -> MangaRecord {
+        try dbQueue.write { db in
+            guard var source = try MangaRecord.fetchOne(db, key: sourceMangaId) else {
+                var fresh = targetManga
+                fresh.inLibrary = true
+                try fresh.save(db)
+                return fresh
+            }
+
+            var merged = targetManga
+            merged.inLibrary = true
+            merged.readChapters = max(targetManga.readChapters, source.readChapters)
+            merged.currentChapterNumber = max(targetManga.currentChapterNumber, source.currentChapterNumber)
+            merged.currentPage = source.currentPage
+            merged.totalMinutesRead = max(targetManga.totalMinutesRead, source.totalMinutesRead)
+            merged.preferredScanlator = source.preferredScanlator
+            merged.readingModeOverride = source.readingModeOverride
+            merged.lastReadAt = source.lastReadAt ?? targetManga.lastReadAt
+            merged.totalChapters = max(targetManga.totalChapters, source.readChapters)
+            try merged.save(db)
+
+            let catIds = try CategoryMangaRecord
+                .filter(Column("mangaId") == sourceMangaId)
+                .fetchAll(db)
+                .map(\.categoryId)
+            for catId in Set(catIds) {
+                try CategoryMangaRecord(categoryId: catId, mangaId: merged.id).save(db)
+            }
+
+            let trackerLinks = try TrackerLinkRecord
+                .filter(Column("mangaId") == sourceMangaId)
+                .fetchAll(db)
+            for link in trackerLinks {
+                let moved = TrackerLinkRecord(
+                    id: "\(merged.id)::\(link.service)",
+                    mangaId: merged.id,
+                    service: link.service,
+                    remoteMediaId: link.remoteMediaId,
+                    remoteTitle: link.remoteTitle,
+                    lastSyncedChapter: max(link.lastSyncedChapter, merged.currentChapterNumber),
+                    updatedAt: Date()
+                )
+                try db.execute(
+                    sql: "DELETE FROM tracker_link WHERE mangaId = ? AND service = ?",
+                    arguments: [merged.id, link.service]
+                )
+                try moved.save(db)
+            }
+
+            let targetChapters = try ChapterRecord
+                .filter(Column("mangaId") == merged.id && Column("chapterNumber") <= merged.currentChapterNumber)
+                .fetchAll(db)
+            for var ch in targetChapters where !ch.isRead {
+                ch.isRead = true
+                ch.lastReadAt = merged.lastReadAt ?? Date()
+                try ch.update(db)
+            }
+
+            if removeSource && source.id != merged.id {
+                source.inLibrary = false
+                try source.update(db)
+                try db.execute(sql: "DELETE FROM category_manga WHERE mangaId = ?", arguments: [sourceMangaId])
+            }
+            return merged
         }
     }
 

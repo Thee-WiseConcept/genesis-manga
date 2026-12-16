@@ -916,6 +916,77 @@ public struct SourceEngine: Sendable {
         return try JSONDecoder().decode(RepoIndexManifest.self, from: data)
     }
 
+    public func checkSourceHealth(source: SourceConfigRecord) async -> SourceHealthReport {
+        guard canFetchLive(source: source) else {
+            return SourceHealthReport(
+                sourceId: source.id,
+                sourceName: source.name,
+                state: .untested,
+                detail: "Needs JS script or repo"
+            )
+        }
+        let start = Date()
+        do {
+            let prov = try provider(for: source)
+            let items = try await prov.fetchFeed(
+                query: SourceSearchQuery(
+                    query: "",
+                    page: 1,
+                    sort: .popular,
+                    includeNSFW: true
+                )
+            )
+            let ms = max(1, Int(Date().timeIntervalSince(start) * 1000))
+            if items.isEmpty {
+                return SourceHealthReport(
+                    sourceId: source.id,
+                    sourceName: source.name,
+                    state: .failing,
+                    itemCount: 0,
+                    latencyMs: ms,
+                    detail: "0 titles returned"
+                )
+            }
+            return SourceHealthReport(
+                sourceId: source.id,
+                sourceName: source.name,
+                state: .healthy,
+                itemCount: items.count,
+                latencyMs: ms,
+                detail: "\(items.count) titles · \(ms)ms"
+            )
+        } catch let err as SourceRuntimeError {
+            let ms = max(1, Int(Date().timeIntervalSince(start) * 1000))
+            switch err {
+            case .interactiveVerificationRequired:
+                return SourceHealthReport(
+                    sourceId: source.id,
+                    sourceName: source.name,
+                    state: .needsWebView,
+                    latencyMs: ms,
+                    detail: "Needs WebView check"
+                )
+            default:
+                return SourceHealthReport(
+                    sourceId: source.id,
+                    sourceName: source.name,
+                    state: .failing,
+                    latencyMs: ms,
+                    detail: err.localizedDescription
+                )
+            }
+        } catch {
+            let ms = max(1, Int(Date().timeIntervalSince(start) * 1000))
+            return SourceHealthReport(
+                sourceId: source.id,
+                sourceName: source.name,
+                state: .failing,
+                latencyMs: ms,
+                detail: error.localizedDescription
+            )
+        }
+    }
+
     @discardableResult
     public func installSourcesFromRepo(url: URL, into db: DatabaseManager) async throws -> [SourceConfigRecord] {
         let manifest = try await fetchRepoIndex(from: url)

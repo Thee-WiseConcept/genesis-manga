@@ -526,6 +526,19 @@ public struct BrowseView: View {
                 .foregroundStyle(p.textMuted)
                 .accessibilityIdentifier("sources-check-updates-btn")
 
+                Button {
+                    Task { await store.checkAllSourcesHealth() }
+                } label: {
+                    if store.isCheckingSourceHealth {
+                        ProgressView().scaleEffect(0.75)
+                    } else {
+                        Label("Check Links", systemImage: "heart.text.square")
+                            .font(.footnote.weight(.semibold))
+                    }
+                }
+                .foregroundStyle(p.textMuted)
+                .accessibilityIdentifier("sources-check-health-btn")
+
                 Button("Add") { showRepoSheet = true }
                     .font(.footnote.weight(.semibold))
                     .foregroundStyle(p.actionText)
@@ -643,7 +656,9 @@ public struct BrowseView: View {
                         badge(mainSrc.language, bg: p.surface2, fg: p.textMuted)
                         badge(mainSrc.version, bg: p.surface2, fg: p.textMuted)
                         badge(mainSrc.runtime, bg: p.surface2, fg: p.textMuted)
-                        if store.sourceEngine.canFetchLive(source: mainSrc) {
+                        if let report = store.sourceHealthReports[mainSrc.id] {
+                            healthBadge(report)
+                        } else if store.sourceEngine.canFetchLive(source: mainSrc) {
                             badge("LIVE", bg: Color.green.opacity(0.18), fg: .green)
                         }
                     }
@@ -686,6 +701,10 @@ public struct BrowseView: View {
                             .font(.caption2.monospacedDigit())
                             .foregroundStyle(p.textMuted)
                             .lineLimit(1)
+                        if let report = store.sourceHealthReports[src.id] {
+                            healthBadge(report)
+                                .padding(.top, 2)
+                        }
                     }
                     .contentShape(Rectangle())
                     .onTapGesture {
@@ -738,6 +757,17 @@ public struct BrowseView: View {
             .padding(.horizontal, 8)
             .padding(.vertical, 3)
             .background(bg, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+    }
+
+    private func healthBadge(_ report: SourceHealthReport) -> some View {
+        let color: Color
+        switch report.state {
+        case .healthy: color = .green
+        case .needsWebView: color = .orange
+        case .failing: color = .red
+        case .untested: color = .gray
+        }
+        return badge(report.detail, bg: color.opacity(0.16), fg: color)
     }
 
     private func searchResultRow(_ item: MangaRecord, palette p: GenesisPalette) -> some View {

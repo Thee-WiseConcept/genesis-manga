@@ -65,6 +65,7 @@ final class GenesisUITests: XCTestCase {
         XCTAssertTrue(sourcesSeg.waitForExistence(timeout: 4))
         sourcesSeg.tap()
         XCTAssertTrue(app.buttons["sources-check-updates-btn"].firstMatch.waitForExistence(timeout: 4))
+        XCTAssertTrue(app.buttons["sources-check-health-btn"].firstMatch.waitForExistence(timeout: 4))
 
         let webViewBtn = app.buttons["source-webview-btn-src-mangadex"].firstMatch
         XCTAssertTrue(webViewBtn.waitForExistence(timeout: 4), "Source WebView button should exist")
@@ -200,5 +201,68 @@ final class GenesisUITests: XCTestCase {
         restoreBtn.tap()
         app.buttons["tab-library"].tap()
         XCTAssertTrue(app.descendants(matching: .any)["library-card-ashen-crown"].firstMatch.waitForExistence(timeout: 4))
+    }
+
+    @MainActor
+    func testReaderCaughtUpScreenOnFinalChapter() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launch()
+
+        app.buttons["tab-library"].tap()
+        let moonlitCard = app.descendants(matching: .any)["library-card-moonlit-cafe"].firstMatch
+        XCTAssertTrue(moonlitCard.waitForExistence(timeout: 4), "Moonlit Café card should exist")
+        if !moonlitCard.isHittable {
+            app.swipeUp()
+        }
+        moonlitCard.tap()
+
+        let continueBtn = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Continue reading'")).firstMatch
+        XCTAssertTrue(continueBtn.waitForExistence(timeout: 4))
+        continueBtn.tap()
+
+        let pageBadge = app.staticTexts["reader-page-indicator"].firstMatch
+        XCTAssertTrue(pageBadge.waitForExistence(timeout: 4))
+
+        // Moonlit Café is already on final page (20/20) of its final chapter (29/29); RTL swipe -> All Caught Up
+        let startCoord = app.coordinate(withNormalizedOffset: CGVector(dx: 0.15, dy: 0.5))
+        let endCoord = app.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.5))
+        startCoord.press(forDuration: 0.05, thenDragTo: endCoord)
+
+        let backToManga = app.buttons["reader-caughtup-back-btn"].firstMatch
+        XCTAssertTrue(backToManga.waitForExistence(timeout: 5), "Caught Up pixel-art end screen should appear on final chapter swipe")
+        backToManga.tap()
+
+        XCTAssertTrue(app.buttons["detail-back-btn"].firstMatch.waitForExistence(timeout: 4), "Tapping Back to Manga should return to detail screen")
+    }
+
+    @MainActor
+    func testStorageTrackingAndUpdatesUI() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launch()
+
+        // Home Updates feed sheet
+        let updatesBtn = app.buttons["home-updates-btn"].firstMatch
+        XCTAssertTrue(updatesBtn.waitForExistence(timeout: 5))
+        updatesBtn.tap()
+        XCTAssertTrue(app.buttons["updates-check-now-btn"].firstMatch.waitForExistence(timeout: 4))
+        app.buttons["Done"].firstMatch.tap()
+
+        // Settings -> Storage offline stats + auto-delete toggle
+        app.buttons["tab-settings"].tap()
+        let storageRow = app.descendants(matching: .any)["settings-storage-row"].firstMatch
+        XCTAssertTrue(storageRow.waitForExistence(timeout: 4))
+        storageRow.tap()
+        XCTAssertTrue(app.descendants(matching: .any)["settings-offline-storage-row"].firstMatch.waitForExistence(timeout: 4))
+        XCTAssertTrue(app.descendants(matching: .any)["settings-autodelete-toggle"].firstMatch.waitForExistence(timeout: 4))
+        app.buttons["Done"].firstMatch.tap()
+
+        // Settings -> Tracking interactive AniList / MAL UI
+        let trackingRow = app.descendants(matching: .any)["settings-tracking-row"].firstMatch
+        XCTAssertTrue(trackingRow.waitForExistence(timeout: 4))
+        trackingRow.tap()
+        XCTAssertTrue(app.buttons["tracker-connect-anilist-btn"].firstMatch.waitForExistence(timeout: 4))
+        app.buttons["Done"].firstMatch.tap()
     }
 }

@@ -155,6 +155,25 @@ public struct LibraryView: View {
 
                 HStack(spacing: 8) {
                     Button {
+                        Task { await store.checkLibraryUpdates() }
+                    } label: {
+                        Group {
+                            if store.isUpdatingLibrary {
+                                ProgressView().scaleEffect(0.75)
+                            } else {
+                                Image(systemName: "arrow.clockwise")
+                                    .font(.subheadline.weight(.semibold))
+                            }
+                        }
+                        .foregroundStyle(p.text)
+                        .frame(width: 36, height: 36)
+                        .background(p.surface2, in: Circle())
+                    }
+                    .disabled(store.isUpdatingLibrary)
+                    .accessibilityLabel("Check library updates")
+                    .accessibilityIdentifier("lib-check-updates-btn")
+
+                    Button {
                         withAnimation { searchOpen.toggle() }
                     } label: {
                         Image(systemName: "magnifyingglass")

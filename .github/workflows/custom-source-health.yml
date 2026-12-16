@@ -1,0 +1,19 @@
+name: Check Custom Source Repo Links
+
+on:
+  workflow_dispatch:
+    inputs:
+      repo_url:
+        description: "URL to your custom Genesis index.json repo"
+        required: true
+        type: string
+
+jobs:
+  check-repo:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Verify custom source endpoints and scripts
+        run: python3 Tools/check_repo_sources.py --repo "${{ inputs.repo_url }}"

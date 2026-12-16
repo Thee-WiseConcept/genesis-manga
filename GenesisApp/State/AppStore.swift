@@ -21,6 +21,7 @@ public final class AppStore {
     public let archiveReader = LocalArchiveReader()
     public let sourceEngine = SourceEngine()
     public let downloadManager = OfflineDownloadManager()
+    public let trackerService = TrackerService()
 
     // Navigation & Sheets
     public var activeTab: RootTab = .home
@@ -87,6 +88,30 @@ public final class AppStore {
     public var defaultLibraryCategory: String {
         didSet { UserDefaults.standard.set(defaultLibraryCategory, forKey: "genesis.defaultLibraryCategory") }
     }
+    public var autoDeleteReadDownloads: Bool {
+        didSet { UserDefaults.standard.set(autoDeleteReadDownloads, forKey: "genesis.autoDeleteReadDownloads") }
+    }
+    public var autoCheckLibraryUpdates: Bool {
+        didSet { UserDefaults.standard.set(autoCheckLibraryUpdates, forKey: "genesis.autoCheckLibraryUpdates") }
+    }
+    public var doublePageInLandscape: Bool {
+        didSet { UserDefaults.standard.set(doublePageInLandscape, forKey: "genesis.doublePageInLandscape") }
+    }
+    public var volumeKeyNavigation: Bool {
+        didSet { UserDefaults.standard.set(volumeKeyNavigation, forKey: "genesis.volumeKeyNavigation") }
+    }
+    public var aniListToken: String {
+        didSet { UserDefaults.standard.set(aniListToken, forKey: "genesis.tracker.anilist.token") }
+    }
+    public var aniListUsername: String {
+        didSet { UserDefaults.standard.set(aniListUsername, forKey: "genesis.tracker.anilist.username") }
+    }
+    public var malToken: String {
+        didSet { UserDefaults.standard.set(malToken, forKey: "genesis.tracker.mal.token") }
+    }
+    public var malUsername: String {
+        didSet { UserDefaults.standard.set(malUsername, forKey: "genesis.tracker.mal.username") }
+    }
     public var readerCropBorders: Bool = false
     public var readerAutoScroll: Bool = false
 
@@ -129,6 +154,20 @@ public final class AppStore {
     public var browseCurrentPage: Int = 1
     public var canLoadMoreBrowse: Bool = true
     public var isLoadingMoreLiveFeed: Bool = false
+
+    // Background Updates, Download Queue, Source Health & Trackers
+    public struct RecentChapterDrop: Identifiable, Hashable {
+        public var id: String { chapter.id }
+        public let manga: MangaRecord
+        public let chapter: ChapterRecord
+    }
+    public var isUpdatingLibrary: Bool = false
+    public var libraryUpdateStatusText: String = ""
+    public var isDownloadsPaused: Bool = false
+    public var queuedDownloadLabels: [String: String] = [:]
+    private var activeDownloadTask: Task<Void, Never>?
+    public var sourceHealthReports: [String: SourceHealthReport] = [:]
+    public var isCheckingSourceHealth: Bool = false
 
     private static let demoMangaIds: Set<String> = [
         "ashen-crown", "tidebound", "neon-ronin", "moonlit-cafe", "spring-letter"
@@ -207,6 +246,18 @@ public final class AppStore {
             self.trackerAutoSync = true
         }
         self.defaultLibraryCategory = UserDefaults.standard.string(forKey: "genesis.defaultLibraryCategory") ?? "All"
+        self.autoDeleteReadDownloads = UserDefaults.standard.bool(forKey: "genesis.autoDeleteReadDownloads")
+        self.autoCheckLibraryUpdates = UserDefaults.standard.bool(forKey: "genesis.autoCheckLibraryUpdates")
+        if UserDefaults.standard.object(forKey: "genesis.doublePageInLandscape") != nil {
+            self.doublePageInLandscape = UserDefaults.standard.bool(forKey: "genesis.doublePageInLandscape")
+        } else {
+            self.doublePageInLandscape = true
+        }
+        self.volumeKeyNavigation = UserDefaults.standard.bool(forKey: "genesis.volumeKeyNavigation")
+        self.aniListToken = UserDefaults.standard.string(forKey: "genesis.tracker.anilist.token") ?? ""
+        self.aniListUsername = UserDefaults.standard.string(forKey: "genesis.tracker.anilist.username") ?? ""
+        self.malToken = UserDefaults.standard.string(forKey: "genesis.tracker.mal.token") ?? ""
+        self.malUsername = UserDefaults.standard.string(forKey: "genesis.tracker.mal.username") ?? ""
 
         loadAll()
 
@@ -291,6 +342,22 @@ public final class AppStore {
             try db.updateProgress(mangaId: mangaId, chapterNumber: chapterNumber, page: page, totalPages: totalPages, bookmarked: bookmarked)
             if !incognito {
                 try db.recordReadingSession(mangaId: mangaId, activeSeconds: 12, pagesRead: 1, chaptersCompleted: page >= totalPages ? 1 : 0)
+            }
+            if page >= totalPages {
+                if autoDeleteReadDownloads,
+                   let ch = chapters(for: mangaId).first(where: { abs($0.chapterNumber - chapterNumber) < 0.001 }),
+                   ch.isDownloaded {
+                    if let relPath = ch.localFolderPath, !relPath.isEmpty {
+                        let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+                        try? downloadManager.deleteDownloadedChapter(relativeFolderPath: relPath, documentsDirectory: docs)
+                    }
+                    try? db.markChapterDownloaded(chapterId: ch.id, localFolderPath: nil)
+                }
+                if trackerAutoSync {
+                    Task { [weak self] in
+                        await self?.syncTrackersIfLinked(mangaId: mangaId, chapterNumber: chapterNumber)
+                    }
+                }
             }
             loadAll()
         } catch {
@@ -638,8 +705,61 @@ public final class AppStore {
             return
         }
         for ch in pending {
-            await downloadChapter(ch, for: manga)
+            queuedDownloadLabels[ch.id] = "\(manga.title) · \(ch.name)"
         }
+        let task = Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer {
+                for ch in pending {
+                    self.queuedDownloadLabels.removeValue(forKey: ch.id)
+                }
+                self.activeDownloadTask = nil
+            }
+            for ch in pending {
+                while self.isDownloadsPaused && !Task.isCancelled {
+                    try? await Task.sleep(for: .milliseconds(350))
+                }
+                if Task.isCancelled { break }
+                await self.downloadChapter(ch, for: manga)
+                self.queuedDownloadLabels.removeValue(forKey: ch.id)
+            }
+        }
+        activeDownloadTask = task
+        await task.value
+    }
+
+    public func pauseOrResumeDownloads() {
+        isDownloadsPaused.toggle()
+        Haptics.lightTap()
+        showToast(isDownloadsPaused ? "Download queue paused" : "Download queue resumed")
+    }
+
+    public func cancelAllDownloads() {
+        activeDownloadTask?.cancel()
+        activeDownloadTask = nil
+        isDownloadsPaused = false
+        queuedDownloadLabels.removeAll()
+        downloadingChapterProgress.removeAll()
+        Haptics.lightTap()
+        showToast("Cancelled download queue")
+    }
+
+    public func totalOfflineStorageBytes() -> Int64 {
+        let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        return downloadManager.totalOfflineStorageBytes(documentsDirectory: docs)
+    }
+
+    public func offlineMangaStorageBreakdown() -> [(manga: MangaRecord, downloadedChapters: Int, bytes: Int64)] {
+        let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        var rows: [(manga: MangaRecord, downloadedChapters: Int, bytes: Int64)] = []
+        for manga in allManga {
+            let dlCount = chapters(for: manga.id).filter(\.isDownloaded).count
+            let bytes = downloadManager.perMangaStorageBytes(mangaId: manga.id, documentsDirectory: docs)
+            if dlCount > 0 || bytes > 0 {
+                rows.append((manga, dlCount, bytes))
+            }
+        }
+        return rows.sorted { $0.bytes > $1.bytes }
     }
 
     public func removeDownloadedChapter(_ chapter: ChapterRecord) {
@@ -671,11 +791,245 @@ public final class AppStore {
         guard !chapterIds.isEmpty else { return }
         do {
             try db.setChaptersRead(mangaId: mangaId, chapterIds: chapterIds, isRead: isRead)
+            if isRead && autoDeleteReadDownloads {
+                let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+                let idSet = Set(chapterIds)
+                for ch in chapters(for: mangaId) where idSet.contains(ch.id) && ch.isDownloaded {
+                    if let relPath = ch.localFolderPath, !relPath.isEmpty {
+                        try? downloadManager.deleteDownloadedChapter(relativeFolderPath: relPath, documentsDirectory: docs)
+                    }
+                    try? db.markChapterDownloaded(chapterId: ch.id, localFolderPath: nil)
+                }
+            }
+            if isRead && trackerAutoSync {
+                let maxCh = chapters(for: mangaId)
+                    .filter { chapterIds.contains($0.id) }
+                    .map(\.chapterNumber)
+                    .max() ?? 0
+                if maxCh > 0 {
+                    Task { [weak self] in
+                        await self?.syncTrackersIfLinked(mangaId: mangaId, chapterNumber: maxCh)
+                    }
+                }
+            }
             loadAll()
             Haptics.success()
             showToast("Marked \(chapterIds.count) chapter(s) as \(isRead ? "read" : "unread")")
         } catch {
             showToast("Failed to update chapters.")
+        }
+    }
+
+    // MARK: - Background Updates, Source Health, Migration & Trackers
+
+    public var recentChapterDrops: [RecentChapterDrop] {
+        var drops: [RecentChapterDrop] = []
+        for manga in libraryManga {
+            let unread = chapters(for: manga.id).filter { !$0.isRead }
+            for ch in unread.prefix(3) {
+                drops.append(RecentChapterDrop(manga: manga, chapter: ch))
+            }
+        }
+        return drops.sorted { $0.chapter.uploadedAt > $1.chapter.uploadedAt }
+    }
+
+    public func checkLibraryUpdates() async {
+        guard !isUpdatingLibrary else { return }
+        let liveTitles = libraryManga.filter { isLiveManga($0) }
+        guard !liveTitles.isEmpty else {
+            libraryUpdateStatusText = "No live library titles to refresh"
+            showToast("Add live manga to Library to check updates")
+            return
+        }
+        isUpdatingLibrary = true
+        defer { isUpdatingLibrary = false }
+        var newDropsCount = 0
+        for (idx, item) in liveTitles.enumerated() {
+            libraryUpdateStatusText = "Checking \(idx + 1)/\(liveTitles.count): \(item.title)..."
+            let before = chapters(for: item.id).count
+            guard let src = sources.first(where: { $0.id == item.sourceId }),
+                  let provider = try? sourceEngine.provider(for: src),
+                  let remote = try? await provider.fetchChapters(mangaUrl: item.url, mangaId: item.id),
+                  !remote.isEmpty else {
+                continue
+            }
+            try? db.mergeRemoteChapters(mangaId: item.id, remoteChapters: remote)
+            let after = chapters(for: item.id).count
+            if after > before {
+                newDropsCount += (after - before)
+            }
+        }
+        loadAll()
+        libraryUpdateStatusText = newDropsCount > 0
+            ? "Found \(newDropsCount) new chapter(s)"
+            : "Library up to date"
+        Haptics.success()
+        showToast(libraryUpdateStatusText)
+    }
+
+    public func checkAllSourcesHealth() async {
+        guard !isCheckingSourceHealth else { return }
+        isCheckingSourceHealth = true
+        defer { isCheckingSourceHealth = false }
+        let installed = sources.filter(\.isInstalled)
+        for src in installed {
+            let report = await sourceEngine.checkSourceHealth(source: src)
+            sourceHealthReports[src.id] = report
+        }
+        let healthyCount = installed.filter { sourceHealthReports[$0.id]?.state == .healthy }.count
+        Haptics.lightTap()
+        showToast("Checked \(installed.count) source(s): \(healthyCount) healthy")
+    }
+
+    public func checkSingleSourceHealth(_ source: SourceConfigRecord) async {
+        let report = await sourceEngine.checkSourceHealth(source: source)
+        sourceHealthReports[source.id] = report
+        showToast("\(source.name): \(report.detail)")
+    }
+
+    public func searchMigrationCandidates(for manga: MangaRecord) async -> [MangaRecord] {
+        let targets = sources.filter {
+            $0.isInstalled && $0.id != manga.sourceId && sourceEngine.canFetchLive(source: $0)
+        }
+        var results: [MangaRecord] = []
+        for src in targets {
+            guard let provider = try? sourceEngine.provider(for: src),
+                  let feed = try? await provider.fetchFeed(
+                      query: SourceSearchQuery(
+                          query: manga.title,
+                          page: 1,
+                          sort: .popular,
+                          includeNSFW: nsfwMode != .hide
+                      )
+                  ) else {
+                continue
+            }
+            for item in feed.prefix(4) {
+                results.append(item.toMangaRecord(inLibrary: false))
+            }
+        }
+        return results
+    }
+
+    @discardableResult
+    public func migrateManga(from sourceManga: MangaRecord, to targetManga: MangaRecord, removeOld: Bool) -> MangaRecord? {
+        do {
+            let migrated = try db.migrateManga(from: sourceManga.id, to: targetManga, removeSource: removeOld)
+            loadAll()
+            detailManga = allManga.first(where: { $0.id == migrated.id }) ?? migrated
+            Haptics.success()
+            showToast("Migrated \"\(migrated.title)\" to \(migrated.sourceName)")
+            return migrated
+        } catch {
+            showToast("Migration failed: \(error.localizedDescription)")
+            return nil
+        }
+    }
+
+    public func trackerLinks(for mangaId: String) -> [TrackerLinkRecord] {
+        (try? db.fetchTrackerLinks(mangaId: mangaId)) ?? []
+    }
+
+    public func connectAniList(token: String) async {
+        let clean = token.trimmingCharacters(in: .whitespacesAndNewlines)
+        do {
+            let profile = try await trackerService.verifyAniListToken(clean)
+            aniListToken = clean
+            aniListUsername = profile.username
+            Haptics.success()
+            showToast("Connected AniList as \(profile.username)")
+        } catch {
+            showToast("AniList error: \(error.localizedDescription)")
+        }
+    }
+
+    public func disconnectAniList() {
+        aniListToken = ""
+        aniListUsername = ""
+        showToast("Disconnected AniList")
+    }
+
+    public func connectMAL(token: String) async {
+        let clean = token.trimmingCharacters(in: .whitespacesAndNewlines)
+        do {
+            let profile = try await trackerService.verifyMALToken(clean)
+            malToken = clean
+            malUsername = profile.username
+            Haptics.success()
+            showToast("Connected MyAnimeList as \(profile.username)")
+        } catch {
+            showToast("MyAnimeList error: \(error.localizedDescription)")
+        }
+    }
+
+    public func disconnectMAL() {
+        malToken = ""
+        malUsername = ""
+        showToast("Disconnected MyAnimeList")
+    }
+
+    public func bindTracker(manga: MangaRecord, result: TrackerSearchResult) {
+        let link = TrackerLinkRecord(
+            id: "\(manga.id)::\(result.service.rawValue)",
+            mangaId: manga.id,
+            service: result.service.rawValue,
+            remoteMediaId: result.id,
+            remoteTitle: result.title,
+            lastSyncedChapter: manga.currentChapterNumber,
+            updatedAt: Date()
+        )
+        do {
+            if !allManga.contains(where: { $0.id == manga.id }) {
+                try db.upsertManga(manga)
+            }
+            try db.upsertTrackerLink(link)
+            loadAll()
+            Haptics.success()
+            showToast("Linked to \(result.service.displayName): \(result.title)")
+            Task {
+                await syncTrackersIfLinked(mangaId: manga.id, chapterNumber: manga.currentChapterNumber)
+            }
+        } catch {
+            showToast("Could not save tracker link.")
+        }
+    }
+
+    public func unlinkTracker(mangaId: String, service: TrackerProvider) {
+        try? db.deleteTrackerLink(mangaId: mangaId, service: service.rawValue)
+        loadAll()
+        showToast("Unlinked \(service.displayName)")
+    }
+
+    public func syncTrackersIfLinked(mangaId: String, chapterNumber: Double, completed: Bool = false) async {
+        let links = trackerLinks(for: mangaId)
+        guard !links.isEmpty else { return }
+        let chInt = max(1, Int(chapterNumber.rounded(.down)))
+        for var link in links {
+            if link.service == TrackerProvider.anilist.rawValue, !aniListToken.isEmpty {
+                do {
+                    try await trackerService.syncAniListProgress(
+                        mediaId: link.remoteMediaId,
+                        chapter: chInt,
+                        completed: completed,
+                        token: aniListToken
+                    )
+                    link.lastSyncedChapter = chapterNumber
+                    link.updatedAt = Date()
+                    try? db.upsertTrackerLink(link)
+                } catch {}
+            } else if link.service == TrackerProvider.mal.rawValue, !malToken.isEmpty {
+                do {
+                    try await trackerService.syncMALProgress(
+                        mediaId: link.remoteMediaId,
+                        chapter: chInt,
+                        completed: completed,
+                        token: malToken
+                    )
+                    link.lastSyncedChapter = chapterNumber
+                    link.updatedAt = Date()
+                    try? db.upsertTrackerLink(link)
+                } catch {}
+            }
         }
     }
 

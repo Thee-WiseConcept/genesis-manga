@@ -13,6 +13,8 @@ public struct SettingsView: View {
     @State private var serverNameInput = ""
     @State private var serverURLInput = ""
     @State private var serverRuntime = "OPDS"
+    @State private var aniListTokenInput = ""
+    @State private var malTokenInput = ""
 
     private enum SettingsSheet: String, Identifiable {
         case appearance, reader, library, storage, sync, servers, tracking, privacy, backup, about
@@ -67,9 +69,14 @@ public struct SettingsView: View {
                         activeSheet = .servers
                     }
                     Divider().overlay(p.cardRim)
-                    settingsRow(icon: "checklist", title: "Tracking", value: "AniList", palette: p) {
+                    let trackerSummary = [
+                        store.aniListUsername.isEmpty ? nil : "AniList",
+                        store.malUsername.isEmpty ? nil : "MAL"
+                    ].compactMap { $0 }.joined(separator: ", ")
+                    settingsRow(icon: "checklist", title: "Tracking", value: trackerSummary.isEmpty ? "AniList / MAL" : trackerSummary, palette: p) {
                         activeSheet = .tracking
                     }
+                    .accessibilityIdentifier("settings-tracking-row")
                     Divider().overlay(p.cardRim)
                     settingsRow(icon: "shield", title: "18+ & Privacy", value: store.nsfwMode.displayName, palette: p) {
                         activeSheet = .privacy
@@ -195,6 +202,8 @@ public struct SettingsView: View {
                             }
                         }
                         Toggle("Haptic Feedback", isOn: $bindableStore.hapticsEnabled)
+                        Toggle("Two-Page Spread (Landscape)", isOn: $bindableStore.doublePageInLandscape)
+                        Toggle("Volume Button Page Turn", isOn: $bindableStore.volumeKeyNavigation)
                     }
 
                 case .library:
@@ -206,6 +215,21 @@ public struct SettingsView: View {
                             }
                         }
                         .accessibilityIdentifier("settings-default-category-picker")
+                    }
+                    Section("Library Updates") {
+                        Toggle("Auto-Check Updates on Launch", isOn: $bindableStore.autoCheckLibraryUpdates)
+                        Button {
+                            Task { await store.checkLibraryUpdates() }
+                        } label: {
+                            HStack {
+                                Label("Check Library Updates Now", systemImage: "arrow.clockwise")
+                                Spacer()
+                                if store.isUpdatingLibrary {
+                                    ProgressView()
+                                }
+                            }
+                        }
+                        .disabled(store.isUpdatingLibrary)
                     }
 
                 case .privacy:
@@ -301,6 +325,68 @@ public struct SettingsView: View {
                     }
 
                 case .storage:
+                    if !store.queuedDownloadLabels.isEmpty || !store.downloadingChapterProgress.isEmpty {
+                        Section("Download Queue (\(max(store.queuedDownloadLabels.count, store.downloadingChapterProgress.count)))") {
+                            ForEach(Array(store.queuedDownloadLabels.keys.sorted()), id: \.self) { chId in
+                                HStack {
+                                    Text(store.queuedDownloadLabels[chId] ?? chId)
+                                        .font(.caption.weight(.medium))
+                                        .lineLimit(1)
+                                    Spacer()
+                                    if let prog = store.downloadingChapterProgress[chId] {
+                                        ProgressView(value: prog)
+                                            .frame(width: 60)
+                                    } else {
+                                        Text(store.isDownloadsPaused ? "Paused" : "Queued")
+                                            .font(.caption2)
+                                            .foregroundStyle(.secondary)
+                                    }
+                                }
+                            }
+                            HStack {
+                                Button(store.isDownloadsPaused ? "Resume Queue" : "Pause Queue") {
+                                    store.pauseOrResumeDownloads()
+                                }
+                                Spacer()
+                                Button("Cancel All", role: .destructive) {
+                                    store.cancelAllDownloads()
+                                }
+                            }
+                        }
+                    }
+
+                    Section("Offline Chapters & Storage") {
+                        let totalBytes = store.totalOfflineStorageBytes()
+                        LabeledContent("Offline Downloads", value: OfflineDownloadManager.formatBytes(totalBytes))
+                            .accessibilityIdentifier("settings-offline-storage-row")
+                        Toggle("Auto-Delete Read Chapters", isOn: $bindableStore.autoDeleteReadDownloads)
+                            .accessibilityIdentifier("settings-autodelete-toggle")
+                    }
+
+                    let breakdown = store.offlineMangaStorageBreakdown()
+                    if !breakdown.isEmpty {
+                        Section("Downloaded by Title") {
+                            ForEach(breakdown, id: \.manga.id) { item in
+                                HStack {
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(item.manga.title)
+                                            .font(.subheadline.weight(.semibold))
+                                            .lineLimit(1)
+                                        Text("\(item.downloadedChapters) chapter(s) · \(OfflineDownloadManager.formatBytes(item.bytes))")
+                                            .font(.caption2)
+                                            .foregroundStyle(.secondary)
+                                    }
+                                    Spacer()
+                                    Button(role: .destructive) {
+                                        store.removeAllDownloads(for: item.manga)
+                                    } label: {
+                                        Image(systemName: "trash")
+                                    }
+                                }
+                            }
+                        }
+                    }
+
                     Section("Local Database & Archives") {
                         LabeledContent("Library Entries", value: "\(store.libraryManga.count)")
                         LabeledContent("Catalog Cache", value: "\(store.allManga.count)")
@@ -387,18 +473,55 @@ public struct SettingsView: View {
                     Section("Progress Sync") {
                         Toggle("Auto-Sync Chapter Progress", isOn: $bindableStore.trackerAutoSync)
                     }
-                    Section("External Trackers") {
-                        Button {
-                            activeSheet = nil
-                            store.openWebsite("https://anilist.co/home")
-                        } label: {
-                            Label("Open AniList Account", systemImage: "arrow.up.right.square")
+
+                    Section("AniList") {
+                        if !store.aniListUsername.isEmpty {
+                            LabeledContent("Connected As", value: store.aniListUsername)
+                            Button("Disconnect AniList", role: .destructive) {
+                                store.disconnectAniList()
+                            }
+                        } else {
+                            SecureField("Paste AniList Personal Token", text: $aniListTokenInput)
+                                .textInputAutocapitalization(.never)
+                                .autocorrectionDisabled()
+                            Button("Connect AniList") {
+                                Task {
+                                    await store.connectAniList(token: aniListTokenInput)
+                                    if !store.aniListUsername.isEmpty { aniListTokenInput = "" }
+                                }
+                            }
+                            .accessibilityIdentifier("tracker-connect-anilist-btn")
+                            Button {
+                                activeSheet = nil
+                                store.openSourceWebView(urlString: "https://anilist.co/settings/developer", sourceName: "AniList")
+                            } label: {
+                                Label("Get AniList Token in WebView", systemImage: "safari")
+                            }
                         }
-                        Button {
-                            activeSheet = nil
-                            store.openWebsite("https://myanimelist.net")
-                        } label: {
-                            Label("Open MyAnimeList", systemImage: "arrow.up.right.square")
+                    }
+
+                    Section("MyAnimeList") {
+                        if !store.malUsername.isEmpty {
+                            LabeledContent("Connected As", value: store.malUsername)
+                            Button("Disconnect MyAnimeList", role: .destructive) {
+                                store.disconnectMAL()
+                            }
+                        } else {
+                            SecureField("Paste MAL OAuth Bearer Token", text: $malTokenInput)
+                                .textInputAutocapitalization(.never)
+                                .autocorrectionDisabled()
+                            Button("Connect MyAnimeList") {
+                                Task {
+                                    await store.connectMAL(token: malTokenInput)
+                                    if !store.malUsername.isEmpty { malTokenInput = "" }
+                                }
+                            }
+                            Button {
+                                activeSheet = nil
+                                store.openSourceWebView(urlString: "https://myanimelist.net/apiconfig", sourceName: "MyAnimeList")
+                            } label: {
+                                Label("Open MyAnimeList in WebView", systemImage: "safari")
+                            }
                         }
                     }
 

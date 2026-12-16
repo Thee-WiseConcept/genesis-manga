@@ -3,6 +3,7 @@ import SwiftUI
 
 public struct HomeView: View {
     @Environment(AppStore.self) private var store
+    @State private var showUpdatesSheet = false
 
     public init() {}
 
@@ -84,6 +85,12 @@ public struct HomeView: View {
         .ignoresSafeArea(edges: .top)
         .task {
             await store.loadHomeTrendingIfNeeded()
+            if store.autoCheckLibraryUpdates {
+                await store.checkLibraryUpdates()
+            }
+        }
+        .sheet(isPresented: $showUpdatesSheet) {
+            UpdatesFeedSheet()
         }
     }
 
@@ -177,15 +184,24 @@ public struct HomeView: View {
                     }
                     Spacer()
                     Button {
-                        store.activeTab = .library
+                        showUpdatesSheet = true
                     } label: {
-                        Image(systemName: "bell.fill")
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(.white)
-                            .frame(width: 38, height: 38)
-                            .background(.ultraThinMaterial, in: Circle())
+                        ZStack(alignment: .topTrailing) {
+                            Image(systemName: "bell.fill")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(.white)
+                                .frame(width: 38, height: 38)
+                                .background(.ultraThinMaterial, in: Circle())
+                            if !store.recentChapterDrops.isEmpty {
+                                Circle()
+                                    .fill(p.action)
+                                    .frame(width: 9, height: 9)
+                                    .offset(x: -1, y: 1)
+                            }
+                        }
                     }
                     .buttonStyle(.plain)
+                    .accessibilityIdentifier("home-updates-btn")
                 }
                 .padding(.top, 56)
 

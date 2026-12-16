@@ -768,4 +768,250 @@ struct GenesisCoreTests {
         let readCountAfterUnmark = afterUnread?.readChapters ?? -1
         #expect(readCountAfterUnmark == 1)
     }
+
+    @Test("Legacy v1 SQLite database migrates cleanly through v2, v3, v4, and v5")
+    func testDatabaseMigrationFromLegacyV1ToLatest() throws {
+        let dbPath = FileManager.default.temporaryDirectory
+            .appendingPathComponent("genesis-v1-mig-\(UUID().uuidString).sqlite")
+            .path
+        defer { try? FileManager.default.removeItem(atPath: dbPath) }
+
+        // Create a real v1_initial SQLite database with pre-existing manga & v1 source row
+        do {
+            let legacyQueue = try DatabaseQueue(path: dbPath)
+            try legacyQueue.write { db in
+                try db.create(table: "grdb_migrations") { t in
+                    t.column("identifier", .text).notNull().primaryKey()
+                }
+                try db.execute(sql: "INSERT INTO grdb_migrations (identifier) VALUES ('v1_initial')")
+
+                try db.create(table: "manga") { t in
+                    t.primaryKey("id", .text)
+                    t.column("sourceId", .text).notNull()
+                    t.column("sourceName", .text).notNull()
+                    t.column("url", .text).notNull()
+                    t.column("siteUrl", .text).notNull().defaults(to: "")
+                    t.column("title", .text).notNull()
+                    t.column("author", .text).notNull().defaults(to: "Unknown")
+                    t.column("synopsis", .text).notNull().defaults(to: "")
+                    t.column("genresCSV", .text).notNull().defaults(to: "")
+                    t.column("themesCSV", .text).notNull().defaults(to: "")
+                    t.column("status", .text).notNull().defaults(to: "Ongoing")
+                    t.column("coverUrl", .text).notNull().defaults(to: "")
+                    t.column("coverAssetKey", .text).notNull().defaults(to: "")
+                    t.column("isNSFW", .boolean).notNull().defaults(to: false)
+                    t.column("inLibrary", .boolean).notNull().defaults(to: true)
+                    t.column("dateAdded", .datetime).notNull()
+                    t.column("lastReadAt", .datetime)
+                    t.column("preferredScanlator", .text).notNull().defaults(to: "Auto")
+                    t.column("readingModeOverride", .text)
+                    t.column("totalChapters", .integer).notNull().defaults(to: 0)
+                    t.column("readChapters", .integer).notNull().defaults(to: 0)
+                    t.column("currentChapterNumber", .double).notNull().defaults(to: 1)
+                    t.column("currentPage", .integer).notNull().defaults(to: 1)
+                    t.column("totalPages", .integer).notNull().defaults(to: 24)
+                    t.column("totalMinutesRead", .double).notNull().defaults(to: 0)
+                    t.column("localArchivePath", .text)
+                }
+                try db.create(table: "chapter") { t in
+                    t.primaryKey("id", .text)
+                    t.column("mangaId", .text).notNull()
+                    t.column("url", .text).notNull()
+                    t.column("name", .text).notNull()
+                    t.column("chapterNumber", .double).notNull()
+                    t.column("scanlator", .text).notNull().defaults(to: "Official")
+                    t.column("uploadedAt", .datetime).notNull()
+                    t.column("sourceOrder", .integer).notNull().defaults(to: 0)
+                    t.column("isRead", .boolean).notNull().defaults(to: false)
+                    t.column("isBookmarked", .boolean).notNull().defaults(to: false)
+                    t.column("lastPageRead", .integer).notNull().defaults(to: 1)
+                    t.column("lastReadAt", .datetime)
+                    t.column("pageCount", .integer).notNull().defaults(to: 24)
+                }
+                try db.create(table: "category") { t in
+                    t.primaryKey("id", .text)
+                    t.column("name", .text).notNull()
+                    t.column("sortOrder", .integer).notNull().defaults(to: 0)
+                    t.column("isDefault", .boolean).notNull().defaults(to: false)
+                }
+                try db.create(table: "category_manga") { t in
+                    t.column("categoryId", .text).notNull()
+                    t.column("mangaId", .text).notNull()
+                }
+                try db.create(table: "reading_session") { t in
+                    t.primaryKey("id", .text)
+                    t.column("mangaId", .text).notNull()
+                    t.column("localDay", .text).notNull()
+                    t.column("activeSeconds", .integer).notNull().defaults(to: 0)
+                    t.column("pagesRead", .integer).notNull().defaults(to: 0)
+                    t.column("chaptersCompleted", .integer).notNull().defaults(to: 0)
+                    t.column("origin", .text).notNull().defaults(to: "live")
+                }
+                try db.create(table: "source_config") { t in
+                    t.primaryKey("id", .text)
+                    t.column("name", .text).notNull()
+                    t.column("repoName", .text).notNull()
+                    t.column("language", .text).notNull()
+                    t.column("version", .text).notNull()
+                    t.column("runtime", .text).notNull()
+                    t.column("baseUrl", .text).notNull()
+                    t.column("isNSFW", .boolean).notNull().defaults(to: false)
+                    t.column("isMain", .boolean).notNull().defaults(to: false)
+                    t.column("isInstalled", .boolean).notNull().defaults(to: true)
+                    t.column("accentHex", .text).notNull().defaults(to: "#D93648")
+                }
+
+                try db.execute(
+                    sql: "INSERT INTO manga (id, sourceId, sourceName, url, title, dateAdded, totalChapters, readChapters, currentChapterNumber) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    arguments: ["legacy-1", "src-mangadex", "MangaDex", "/title/legacy", "Legacy Series", Date(), 12, 5, 6.0]
+                )
+            }
+        }
+
+        let upgraded = try DatabaseManager(path: dbPath)
+        let migratedManga = try upgraded.fetchAllManga().first(where: { $0.id == "legacy-1" })
+        #expect(migratedManga?.title == "Legacy Series")
+        #expect(migratedManga?.readChapters == 5)
+        let sources = try upgraded.fetchSources()
+        let wc = sources.first(where: { $0.id == "src-weebcentral" })
+        #expect(wc?.version == "2.1.0")
+    }
+
+    @Test("Manga migration transfers progress, categories, and tracker links")
+    func testMangaMigrationTransfersProgressCategoriesAndTrackers() throws {
+        let db = try DatabaseManager.inMemory()
+        try db.seedDemoDataIfEmpty()
+
+        let oldManga = MangaRecord(
+            id: "old-src::hero",
+            sourceId: "src-mangadex",
+            sourceName: "MangaDex",
+            url: "old-u",
+            title: "Hero",
+            inLibrary: true,
+            totalChapters: 30,
+            readChapters: 12,
+            currentChapterNumber: 12,
+            currentPage: 9,
+            totalMinutesRead: 95
+        )
+        try db.upsertManga(oldManga, categoryIds: ["cat-reading"])
+        try db.upsertTrackerLink(
+            TrackerLinkRecord(
+                id: "old-src::hero::anilist",
+                mangaId: oldManga.id,
+                service: "anilist",
+                remoteMediaId: 9999,
+                remoteTitle: "Hero AL",
+                lastSyncedChapter: 12
+            )
+        )
+
+        let target = MangaRecord(
+            id: "new-src::hero",
+            sourceId: "src-weebcentral",
+            sourceName: "WeebCentral",
+            url: "new-u",
+            title: "Hero",
+            inLibrary: false,
+            totalChapters: 32
+        )
+        let targetCh = ChapterRecord(
+            id: "new-ch-10",
+            mangaId: target.id,
+            url: "ch-10",
+            name: "Ch. 10",
+            chapterNumber: 10
+        )
+        try db.upsertManga(target, chapters: [targetCh])
+
+        let migrated = try db.migrateManga(from: oldManga.id, to: target, removeSource: true)
+        #expect(migrated.readChapters == 12)
+        #expect(migrated.currentChapterNumber == 12)
+        #expect(migrated.currentPage == 9)
+
+        let oldRefreshed = try db.fetchAllManga().first(where: { $0.id == oldManga.id })
+        #expect(oldRefreshed?.inLibrary == false)
+
+        let links = try db.fetchCategoryLinks().filter { $0.mangaId == target.id }
+        #expect(links.contains(where: { $0.categoryId == "cat-reading" }))
+
+        let trackerLinks = try db.fetchTrackerLinks(mangaId: target.id)
+        #expect(trackerLinks.first?.remoteMediaId == 9999)
+
+        let updatedTargetCh = try db.fetchChapters(mangaId: target.id).first
+        #expect(updatedTargetCh?.isRead == true)
+    }
+
+    @Test("Offline storage size calculation and deletion")
+    func testOfflineStorageBreakdownAndDeletion() throws {
+        let mgr = OfflineDownloadManager()
+        let tempRoot = FileManager.default.temporaryDirectory.appendingPathComponent("genesis-size-test-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: tempRoot) }
+
+        let rel = mgr.relativeFolderPath(mangaId: "size-manga", chapterId: "ch-1")
+        let folder = tempRoot.appendingPathComponent(rel, isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try Data(repeating: 0xAB, count: 2048).write(to: folder.appendingPathComponent("0001.img"))
+        try Data(repeating: 0xCD, count: 1024).write(to: folder.appendingPathComponent("0002.img"))
+
+        let folderBytes = mgr.folderByteSize(relativeFolderPath: rel, documentsDirectory: tempRoot)
+        let totalBytes = mgr.totalOfflineStorageBytes(documentsDirectory: tempRoot)
+        #expect(folderBytes == 3072)
+        #expect(totalBytes == 3072)
+
+        try mgr.deleteDownloadedChapter(relativeFolderPath: rel, documentsDirectory: tempRoot)
+        let afterDelete = mgr.totalOfflineStorageBytes(documentsDirectory: tempRoot)
+        #expect(afterDelete == 0)
+    }
+
+    @Test("Tracker payload generation and DB link persistence")
+    func testTrackerPayloadAndLinkPersistence() throws {
+        let svc = TrackerService()
+        let payload = svc.buildAniListProgressMutationPayload(mediaId: 30002, chapter: 45, completed: false)
+        let vars = payload["variables"] as? [String: Any]
+        let mediaId = vars?["mediaId"] as? Int
+        let progress = vars?["progress"] as? Int
+        let status = vars?["status"] as? String
+
+        #expect(mediaId == 30002)
+        #expect(progress == 45)
+        #expect(status == "CURRENT")
+
+        let db = try DatabaseManager.inMemory()
+        try db.seedDemoDataIfEmpty()
+        try db.upsertTrackerLink(
+            TrackerLinkRecord(
+                id: "ashen-crown::anilist",
+                mangaId: "ashen-crown",
+                service: "anilist",
+                remoteMediaId: 30002,
+                remoteTitle: "Ashen Crown",
+                lastSyncedChapter: 45
+            )
+        )
+        let fetched = try db.fetchTrackerLinks(mangaId: "ashen-crown")
+        #expect(fetched.count == 1)
+        #expect(fetched.first?.remoteMediaId == 30002)
+
+        try db.deleteTrackerLink(mangaId: "ashen-crown", service: "anilist")
+        let afterDel = try db.fetchTrackerLinks(mangaId: "ashen-crown")
+        #expect(afterDel.isEmpty)
+    }
+
+    @Test("Source health checker flags unscripted sources safely without network")
+    func testSourceHealthReportOfflineFallback() async {
+        let engine = SourceEngine()
+        let unscripted = SourceConfigRecord(
+            id: "src-unscripted",
+            name: "Unscripted",
+            repoName: "Custom",
+            language: "EN",
+            version: "1.0.0",
+            runtime: "CustomSite",
+            baseUrl: "https://example.org"
+        )
+        let report = await engine.checkSourceHealth(source: unscripted)
+        #expect(report.state == .untested)
+    }
 }

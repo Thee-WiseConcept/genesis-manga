@@ -15,6 +15,8 @@ public struct MangaDetailView: View {
     @State private var addingToLibraryMode = false
     @State private var isSelectingChapters = false
     @State private var selectedChapterIds: Set<String> = []
+    @State private var showMigrationSheet = false
+    @State private var showTrackerSheet = false
 
     public init(manga: MangaRecord) {
         self.manga = manga
@@ -155,8 +157,24 @@ public struct MangaDetailView: View {
                     }
                     .accessibilityIdentifier("detail-download-menu-btn")
 
-                    Button {
-                        showTeamSheet = true
+                    Menu {
+                        Button {
+                            showTeamSheet = true
+                        } label: {
+                            Label("Chapter Filters & Team", systemImage: "line.3.horizontal.decrease")
+                        }
+                        Button {
+                            showMigrationSheet = true
+                        } label: {
+                            Label("Migrate to Another Source", systemImage: "arrow.left.arrow.right")
+                        }
+                        .accessibilityIdentifier("detail-migrate-btn")
+                        Button {
+                            showTrackerSheet = true
+                        } label: {
+                            Label("Track on AniList / MAL", systemImage: "checklist")
+                        }
+                        .accessibilityIdentifier("detail-tracker-btn")
                     } label: {
                         Image(systemName: "ellipsis")
                             .font(.headline)
@@ -649,6 +667,12 @@ public struct MangaDetailView: View {
         .sheet(isPresented: $showCategorySheet) {
             CategoryAssignSheet(manga: manga, addingToLibrary: addingToLibraryMode)
                 .presentationDetents([.medium, .large])
+        }
+        .sheet(isPresented: $showMigrationSheet) {
+            SourceMigrationSheet(sourceManga: manga)
+        }
+        .sheet(isPresented: $showTrackerSheet) {
+            TrackerLinkSheet(manga: manga)
         }
         .sheet(isPresented: $showTeamSheet) {
             NavigationStack {
