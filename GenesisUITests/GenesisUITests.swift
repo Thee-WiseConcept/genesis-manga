@@ -96,6 +96,20 @@ final class GenesisUITests: XCTestCase {
         XCTAssertTrue(app.buttons["search-filter-btn"].waitForExistence(timeout: 4))
         XCTAssertTrue(app.descendants(matching: .any)["browse-source-picker"].firstMatch.waitForExistence(timeout: 4))
 
+        let searchInput = app.textFields["browse-search-input"].firstMatch
+        XCTAssertTrue(searchInput.waitForExistence(timeout: 4), "Browse search input should appear")
+        searchInput.tap()
+        searchInput.typeText("Ashen")
+        let goBtn = app.buttons["browse-search-submit-btn"].firstMatch
+        XCTAssertTrue(goBtn.waitForExistence(timeout: 4), "Go submit button should appear for global search")
+        goBtn.tap()
+        let globalProgress = app.descendants(matching: .any)["browse-global-search-progress"].firstMatch
+        let globalStatus = app.descendants(matching: .any)["browse-global-search-status"].firstMatch
+        XCTAssertTrue(
+            globalProgress.waitForExistence(timeout: 4) || globalStatus.waitForExistence(timeout: 4),
+            "All Sources global search should display live progress or status banner"
+        )
+
         // QA-05: Library -> Create Category -> Assign Manga -> Filter Category
         app.buttons["tab-library"].tap()
         let newCatBtn = app.buttons["lib-create-category-btn"]

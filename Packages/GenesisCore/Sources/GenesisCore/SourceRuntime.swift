@@ -227,6 +227,43 @@ public enum SourceHTTP {
     }
 }
 
+public enum CoverRequestPolicy: Sendable {
+    public static func isMangaDexHost(_ host: String?) -> Bool {
+        guard let lower = host?.lowercased() else { return false }
+        return lower.contains("mangadex.org") || lower.contains("mangadex.network")
+    }
+
+    public static func buildRequest(
+        url: URL,
+        referer: String? = nil,
+        authHeaders: [String: String] = [:],
+        includeReferer: Bool = true
+    ) -> URLRequest {
+        var req = URLRequest(url: url, timeoutInterval: 15)
+        req.setValue("image/avif,image/webp,image/apng,image/*,*/*;q=0.8", forHTTPHeaderField: "Accept")
+
+        if isMangaDexHost(url.host) {
+            req.httpShouldHandleCookies = false
+            req.setValue("Genesis-iOS/0.2.0", forHTTPHeaderField: "User-Agent")
+        } else {
+            SourceWebSession.shared.applySessionHeaders(to: &req)
+            if includeReferer {
+                let cleanRef = referer?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                if !cleanRef.isEmpty {
+                    req.setValue(cleanRef, forHTTPHeaderField: "Referer")
+                } else if let scheme = url.scheme, let host = url.host {
+                    req.setValue("\(scheme)://\(host)/", forHTTPHeaderField: "Referer")
+                }
+            }
+        }
+
+        for (k, v) in authHeaders {
+            req.setValue(v, forHTTPHeaderField: k)
+        }
+        return req
+    }
+}
+
 // MARK: - JavaScriptCore User Source Runtime
 
 public struct JavaScriptSourceProvider: MangaSourceProvider, Sendable {

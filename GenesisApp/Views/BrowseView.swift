@@ -88,7 +88,7 @@ public struct BrowseView: View {
                                 store.browseSelectedSourceName = "All Sources"
                                 Haptics.selection()
                             } label: {
-                                Label("All Sources (Library)", systemImage: store.browseSelectedSourceName == "All Sources" ? "checkmark" : "books.vertical")
+                                Label("All Sources (Global Search)", systemImage: store.browseSelectedSourceName == "All Sources" ? "checkmark" : "books.vertical")
                             }
                             ForEach(store.sources.filter(\.isInstalled)) { src in
                                 Button {
@@ -128,6 +128,21 @@ public struct BrowseView: View {
                             .onSubmit {
                                 triggerLiveFetchIfNeeded()
                             }
+                            .accessibilityIdentifier("browse-search-input")
+                        if !store.browseSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                            Button {
+                                triggerLiveFetchIfNeeded()
+                            } label: {
+                                Text("Go")
+                                    .font(.caption.weight(.bold))
+                                    .foregroundStyle(p.onAction)
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 5)
+                                    .background(p.action, in: Capsule())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityIdentifier("browse-search-submit-btn")
+                        }
                         if !store.browseSearchQuery.isEmpty {
                             Button {
                                 store.browseSearchQuery = ""
@@ -232,8 +247,8 @@ public struct BrowseView: View {
                                 }
                             }
                             .padding(.vertical, 24)
-                        } else {
-                            let items = activeLiveSource != nil ? store.liveSearchResults : filteredSearchResults
+                        } else if activeLiveSource != nil {
+                            let items = store.liveSearchResults
                             ForEach(items) { item in
                                 searchResultRow(item, palette: p)
                             }
@@ -268,6 +283,90 @@ public struct BrowseView: View {
                                     .padding(.vertical, 10)
                                 }
                             }
+                        } else {
+                            // All Sources Global Search Mode
+                            if store.isSearchingAllSources {
+                                HStack(spacing: 10) {
+                                    ProgressView()
+                                        .scaleEffect(0.85)
+                                    Text(store.globalSearchStatusText)
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(p.text)
+                                    Spacer()
+                                    Button("Cancel") {
+                                        store.cancelGlobalSearch()
+                                    }
+                                    .font(.caption.weight(.bold))
+                                    .foregroundStyle(p.actionText)
+                                }
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 10)
+                                .background(p.surface2, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                .accessibilityIdentifier("browse-global-search-progress")
+                            } else if !store.globalSearchLastQuery.isEmpty {
+                                HStack(spacing: 8) {
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(store.globalSearchStatusText)
+                                            .font(.caption.weight(.semibold))
+                                            .foregroundStyle(p.text)
+                                        if !store.globalSearchFailedSources.isEmpty {
+                                            Text("Skipped/blocked: \(store.globalSearchFailedSources.joined(separator: ", "))")
+                                                .font(.caption2)
+                                                .foregroundStyle(p.textMuted)
+                                                .lineLimit(1)
+                                        }
+                                    }
+                                    Spacer()
+                                    Button("Refresh") {
+                                        triggerLiveFetchIfNeeded()
+                                    }
+                                    .font(.caption.weight(.bold))
+                                    .foregroundStyle(p.actionText)
+                                }
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 9)
+                                .background(p.surface2, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                .accessibilityIdentifier("browse-global-search-status")
+                            } else {
+                                let liveCount = store.sources.filter { $0.isInstalled && store.sourceEngine.canFetchLive(source: $0) }.count
+                                HStack(spacing: 8) {
+                                    Image(systemName: "magnifyingglass.circle.fill")
+                                        .foregroundStyle(p.actionText)
+                                    Text("Global Search · Press Search/Go to query \(liveCount) live sources, or pick a source above.")
+                                        .font(.caption)
+                                        .foregroundStyle(p.textMuted)
+                                    Spacer()
+                                }
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 9)
+                                .background(p.surface2, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                            }
+
+                            if !store.globalSearchLastQuery.isEmpty {
+                                if store.globalSearchResults.isEmpty && !store.isSearchingAllSources {
+                                    VStack(spacing: 10) {
+                                        Text("No matches found for \"\(store.globalSearchLastQuery)\"")
+                                            .font(.subheadline.weight(.medium))
+                                            .foregroundStyle(p.textMuted)
+                                            .multilineTextAlignment(.center)
+                                        Button("Retry Search") {
+                                            triggerLiveFetchIfNeeded()
+                                        }
+                                        .font(.caption.weight(.bold))
+                                        .foregroundStyle(p.actionText)
+                                    }
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 28)
+                                } else {
+                                    ForEach(store.globalSearchResults) { item in
+                                        searchResultRow(item, palette: p)
+                                    }
+                                }
+                            } else {
+                                ForEach(filteredSearchResults) { item in
+                                    searchResultRow(item, palette: p)
+                                }
+                            }
                         }
                     }
                     .padding(.horizontal, 16)
@@ -279,7 +378,7 @@ public struct BrowseView: View {
             triggerLiveFetchIfNeeded()
         }
         .onChange(of: store.browseFeedSort) { _, _ in
-            if activeLiveSource != nil {
+            if activeLiveSource != nil || !store.globalSearchLastQuery.isEmpty {
                 triggerLiveFetchIfNeeded()
             }
         }
@@ -906,11 +1005,19 @@ public struct BrowseView: View {
     }
 
     private func triggerLiveFetchIfNeeded() {
-        guard let src = activeLiveSource else { return }
         let sort: SourceFeedSort = store.browseFeedSort == "latest" ? .latest : .popular
-        Task {
-            await store.fetchLiveFeed(
-                source: src,
+        if let src = activeLiveSource {
+            Task {
+                await store.fetchLiveFeed(
+                    source: src,
+                    query: store.browseSearchQuery,
+                    sort: sort,
+                    status: store.browseFilterStatus,
+                    genre: store.browseFilterGenre
+                )
+            }
+        } else if store.browseSelectedSourceName == "All Sources" {
+            store.searchAllLiveSources(
                 query: store.browseSearchQuery,
                 sort: sort,
                 status: store.browseFilterStatus,

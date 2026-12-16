@@ -16,11 +16,13 @@ public struct CoverView: View {
     }
 
     public var body: some View {
+        let rendered = uiImage ?? CoverImageCache.shared.cachedImage(for: manga)
+
         ZStack {
             fallbackArt
 
-            if let uiImage {
-                Image(uiImage: uiImage)
+            if let rendered {
+                Image(uiImage: rendered)
                     .resizable()
                     .scaledToFill()
             }
@@ -49,7 +51,18 @@ public struct CoverView: View {
                 .strokeBorder(Color.white.opacity(0.08), lineWidth: 1)
         )
         .task(id: "\(manga.id)|\(manga.effectiveCoverLocation)") {
-            uiImage = await CoverImageCache.shared.loadImage(for: manga)
+            if manga.effectiveCoverLocation.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                uiImage = nil
+                return
+            }
+            if let cached = CoverImageCache.shared.cachedImage(for: manga) {
+                uiImage = cached
+                return
+            }
+            let loaded = await CoverImageCache.shared.loadImage(for: manga)
+            if !Task.isCancelled, let loaded {
+                uiImage = loaded
+            }
         }
     }
 

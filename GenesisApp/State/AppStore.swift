@@ -191,6 +191,14 @@ public final class AppStore {
     public var canLoadMoreBrowse: Bool = true
     public var isLoadingMoreLiveFeed: Bool = false
 
+    // All-Sources Global Search
+    public var globalSearchResults: [MangaRecord] = []
+    public var isSearchingAllSources: Bool = false
+    public var globalSearchStatusText: String = ""
+    public var globalSearchLastQuery: String = ""
+    public var globalSearchFailedSources: [String] = []
+    private var globalSearchTask: Task<Void, Never>?
+
     // Background Updates, Download Queue, Source Health & Trackers
     public struct RecentChapterDrop: Identifiable, Hashable {
         public var id: String { chapter.id }
@@ -658,6 +666,121 @@ public final class AppStore {
                     )
                 }
             }
+        }
+    }
+
+    public func cancelGlobalSearch() {
+        globalSearchTask?.cancel()
+        globalSearchTask = nil
+        isSearchingAllSources = false
+        if !globalSearchLastQuery.isEmpty {
+            globalSearchStatusText = "Cancelled · \(globalSearchResults.count) match\(globalSearchResults.count == 1 ? "" : "es") shown"
+        }
+    }
+
+    public func searchAllLiveSources(
+        query: String,
+        sort: SourceFeedSort = .popular,
+        status: String? = nil,
+        genre: String? = nil
+    ) {
+        globalSearchTask?.cancel()
+        globalSearchTask = nil
+
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            isSearchingAllSources = false
+            globalSearchResults = []
+            globalSearchLastQuery = ""
+            globalSearchStatusText = ""
+            globalSearchFailedSources = []
+            return
+        }
+
+        let includeNSFW = nsfwMode != .hide
+        let eligible = sources.filter {
+            $0.isInstalled && sourceEngine.canFetchLive(source: $0) && (includeNSFW || !$0.isNSFW)
+        }
+
+        guard !eligible.isEmpty else {
+            isSearchingAllSources = false
+            globalSearchResults = []
+            globalSearchLastQuery = trimmed
+            globalSearchFailedSources = []
+            globalSearchStatusText = "No live sources installed"
+            return
+        }
+
+        let stFilter = (status == "Any" || status?.isEmpty == true) ? nil : status
+        let gFilter = genre?.isEmpty == true ? nil : genre
+        let engine = self.sourceEngine
+        let totalSources = eligible.count
+
+        isSearchingAllSources = true
+        globalSearchLastQuery = trimmed
+        globalSearchResults = []
+        globalSearchFailedSources = []
+        globalSearchStatusText = "Searching \(totalSources) sources (0/\(totalSources))..."
+
+        globalSearchTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            var completed = 0
+            var failedNames: [String] = []
+            var mergedById: [String: MangaRecord] = [:]
+            let localById = Dictionary(uniqueKeysWithValues: self.allManga.map { ($0.id, $0) })
+
+            await withTaskGroup(of: (String, [MangaRecord], Bool).self) { group in
+                for src in eligible {
+                    group.addTask {
+                        do {
+                            let provider = try engine.provider(for: src)
+                            let items = try await provider.fetchFeed(
+                                query: SourceSearchQuery(
+                                    query: trimmed,
+                                    page: 1,
+                                    sort: sort,
+                                    includeNSFW: includeNSFW,
+                                    status: stFilter,
+                                    genre: gFilter
+                                )
+                            )
+                            let mapped = items.map { summary in
+                                summary.toMangaRecord(inLibrary: false)
+                            }
+                            return (src.name, mapped, false)
+                        } catch {
+                            return (src.name, [], true)
+                        }
+                    }
+                }
+
+                for await (srcName, batch, failed) in group {
+                    if Task.isCancelled { break }
+                    completed += 1
+                    if failed {
+                        failedNames.append(srcName)
+                    }
+                    for rec in batch {
+                        let resolved = localById[rec.id] ?? rec
+                        if mergedById[resolved.id] == nil {
+                            mergedById[resolved.id] = resolved
+                        }
+                    }
+                    self.globalSearchResults = mergedById.values.sorted { a, b in
+                        let sa = TitleSimilarity.score(query: trimmed, candidate: a.title)
+                        let sb = TitleSimilarity.score(query: trimmed, candidate: b.title)
+                        if abs(sa - sb) > 0.01 { return sa > sb }
+                        return a.title < b.title
+                    }
+                    self.globalSearchStatusText = "Searching \(totalSources) sources (\(completed)/\(totalSources))..."
+                }
+            }
+
+            guard !Task.isCancelled else { return }
+            self.isSearchingAllSources = false
+            self.globalSearchFailedSources = failedNames
+            let count = self.globalSearchResults.count
+            self.globalSearchStatusText = "Searched \(totalSources) sources · \(count) match\(count == 1 ? "" : "es")"
         }
     }
 

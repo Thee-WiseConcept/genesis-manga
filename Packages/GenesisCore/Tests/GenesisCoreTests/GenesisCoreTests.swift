@@ -1348,4 +1348,43 @@ struct GenesisCoreTests {
         #expect(savedSecret == "super-secret")
         #expect(savedRuntime == "KOMGA API")
     }
+
+    @Test("CoverRequestPolicy strips Referer and spoofed UA on MangaDex while supporting protected hosts and auth")
+    func testCoverRequestPolicyForMangaDexAndProtectedHosts() {
+        let mdURL = URL(string: "https://uploads.mangadex.org/covers/abc/cover.jpg")!
+        let mdReq = CoverRequestPolicy.buildRequest(url: mdURL, referer: "https://mangadex.org/")
+        let mdUA = mdReq.value(forHTTPHeaderField: "User-Agent")
+        let mdRef = mdReq.value(forHTTPHeaderField: "Referer")
+        let mdCookies = mdReq.httpShouldHandleCookies
+        let mdIsMD = CoverRequestPolicy.isMangaDexHost(mdURL.host)
+        #expect(mdIsMD == true)
+        #expect(mdUA == "Genesis-iOS/0.2.0")
+        #expect(mdRef == nil)
+        #expect(mdCookies == false)
+
+        let hostURL = URL(string: "https://komga.local/api/v1/series/1/thumbnail")!
+        let withRefReq = CoverRequestPolicy.buildRequest(
+            url: hostURL,
+            referer: "https://komga.local/",
+            authHeaders: ["X-API-Key": "k-123"],
+            includeReferer: true
+        )
+        let refHeader = withRefReq.value(forHTTPHeaderField: "Referer")
+        let keyHeader = withRefReq.value(forHTTPHeaderField: "X-API-Key")
+        let isMDHost = CoverRequestPolicy.isMangaDexHost(hostURL.host)
+        #expect(isMDHost == false)
+        #expect(refHeader == "https://komga.local/")
+        #expect(keyHeader == "k-123")
+
+        let noRefReq = CoverRequestPolicy.buildRequest(
+            url: hostURL,
+            referer: "https://komga.local/",
+            authHeaders: ["X-API-Key": "k-123"],
+            includeReferer: false
+        )
+        let strippedRef = noRefReq.value(forHTTPHeaderField: "Referer")
+        let preservedKey = noRefReq.value(forHTTPHeaderField: "X-API-Key")
+        #expect(strippedRef == nil)
+        #expect(preservedKey == "k-123")
+    }
 }
