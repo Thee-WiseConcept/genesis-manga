@@ -507,12 +507,12 @@ struct GenesisCoreTests {
         let candidates = await engine.checkForUpdates(sources: outdatedList)
         let wcUpdate = candidates.first(where: { $0.sourceId == "src-weebcentral" })
         #expect(wcUpdate != nil)
-        #expect(wcUpdate?.latestVersion == "2.1.0")
+        #expect(wcUpdate?.latestVersion == "2.2.0")
 
         let updatedCount = try engine.applyUpdates(candidates, into: db)
         #expect(updatedCount >= 1)
         let refreshed = try db.fetchSources().first(where: { $0.id == "src-weebcentral" })
-        #expect(refreshed?.version == "2.1.0")
+        #expect(refreshed?.version == "2.2.0")
         #expect(refreshed?.scriptBody == BuiltInSources.weebCentralJS)
     }
 
@@ -874,7 +874,7 @@ struct GenesisCoreTests {
         #expect(migratedManga?.readChapters == 5)
         let sources = try upgraded.fetchSources()
         let wc = sources.first(where: { $0.id == "src-weebcentral" })
-        #expect(wc?.version == "2.1.0")
+        #expect(wc?.version == "2.2.0")
     }
 
     @Test("Manga migration transfers progress, categories, and tracker links")
