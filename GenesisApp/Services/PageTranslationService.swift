@@ -4,7 +4,11 @@ import SwiftUI
 import UIKit
 import Vision
 #if canImport(Translation)
-import Translation
+@preconcurrency import Translation
+
+private struct UncheckedTranslationBox<Value>: @unchecked Sendable {
+    let value: Value
+}
 #endif
 
 public struct AppleTranslationBatch: Equatable, Sendable {
@@ -204,29 +208,9 @@ public struct AppleTranslationBridgeModifier: ViewModifier {
                         await onComplete(batch.page, [])
                         return
                     }
+                    let box = UncheckedTranslationBox(value: session)
                     do {
-                        let requests = batch.bubbles.enumerated().map { idx, bubble in
-                            TranslationSession.Request(
-                                sourceText: bubble.sourceText,
-                                clientIdentifier: "\(idx)"
-                            )
-                        }
-                        let responses = try await session.translations(from: requests)
-                        var translatedByIndex: [Int: String] = [:]
-                        for resp in responses {
-                            if let idStr = resp.clientIdentifier, let idx = Int(idStr) {
-                                translatedByIndex[idx] = resp.targetText
-                            }
-                        }
-                        let updated = batch.bubbles.enumerated().map { idx, bubble in
-                            var copy = bubble
-                            if let text = translatedByIndex[idx], !text.isEmpty {
-                                copy.translatedText = text
-                            } else {
-                                copy.translatedText = bubble.sourceText
-                            }
-                            return copy
-                        }
+                        let updated = try await Self.runBatch(sessionBox: box, batch: batch)
                         await onComplete(batch.page, updated)
                     } catch {
                         await onError(
@@ -240,4 +224,34 @@ public struct AppleTranslationBridgeModifier: ViewModifier {
         content
         #endif
     }
+
+    #if canImport(Translation)
+    private nonisolated static func runBatch(
+        sessionBox: UncheckedTranslationBox<TranslationSession>,
+        batch: AppleTranslationBatch
+    ) async throws -> [TranslatedTextBubble] {
+        let requests = batch.bubbles.enumerated().map { idx, bubble in
+            TranslationSession.Request(
+                sourceText: bubble.sourceText,
+                clientIdentifier: "\(idx)"
+            )
+        }
+        let responses = try await sessionBox.value.translations(from: requests)
+        var translatedByIndex: [Int: String] = [:]
+        for resp in responses {
+            if let idStr = resp.clientIdentifier, let idx = Int(idStr) {
+                translatedByIndex[idx] = resp.targetText
+            }
+        }
+        return batch.bubbles.enumerated().map { idx, bubble in
+            var copy = bubble
+            if let text = translatedByIndex[idx], !text.isEmpty {
+                copy.translatedText = text
+            } else {
+                copy.translatedText = bubble.sourceText
+            }
+            return copy
+        }
+    }
+    #endif
 }
