@@ -225,6 +225,28 @@ public final class DatabaseManager: Sendable {
                 t.add(column: "authSecret", .text).notNull().defaults(to: "")
             }
         }
+
+        migrator.registerMigration("v7_japanese_raw_source") { db in
+            for src in BuiltInSources.all {
+                let exists = try Row.fetchOne(db, sql: "SELECT id FROM source_config WHERE id = ?", arguments: [src.id]) != nil
+                if exists {
+                    try db.execute(
+                        sql: """
+                        UPDATE source_config SET
+                            name = ?, repoName = ?, language = ?, version = ?, runtime = ?,
+                            baseUrl = ?, accentHex = ?, scriptBody = ?
+                        WHERE id = ?
+                        """,
+                        arguments: [
+                            src.name, src.repoName, src.language, src.version, src.runtime,
+                            src.baseUrl, src.accentHex, src.scriptBody, src.id
+                        ]
+                    )
+                } else {
+                    try src.save(db)
+                }
+            }
+        }
         try migrator.migrate(dbQueue)
     }
 

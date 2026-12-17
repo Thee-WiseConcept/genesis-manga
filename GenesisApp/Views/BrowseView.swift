@@ -905,7 +905,7 @@ public struct BrowseView: View {
                     blurred: store.isBlurred(item)
                 )
                 HStack(spacing: 6) {
-                    Text("\(item.sourceName) · \(item.totalChapters) ch")
+                    Text(item.searchSubtitle)
                         .font(.caption)
                         .foregroundStyle(p.textMuted)
                     if let progressStatus = store.readingStatus(for: item) {

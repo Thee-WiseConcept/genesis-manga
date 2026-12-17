@@ -7,7 +7,7 @@ public enum BuiltInSources {
       name: "WeebCentral",
       baseUrl: "https://weebcentral.com",
       language: "EN",
-      version: "2.2.0",
+      version: "2.3.0",
       isNSFW: false,
 
       getFilters: function() {
@@ -125,6 +125,23 @@ public enum BuiltInSources {
           var rawTitle = titleHits.length ? genesis.decodeHTML(titleHits[0][1]) : slugTitle;
           var imgHits = genesis.matchAll(block, 'src="(https://temp\\\\.compsci88\\\\.com/cover/[^"]+)"');
           var cover = imgHits.length ? imgHits[0][1] : ("https://temp.compsci88.com/cover/fallback/" + sid + ".jpg");
+          var statusHits = genesis.matchAll(block, '<strong>Status:</strong>[\\\\s\\\\S]*?<span>([^<]+)</span>');
+          var status = statusHits.length ? genesis.decodeHTML(statusHits[0][1]).trim() : "Ongoing";
+          var author = "WeebCentral";
+          var authorSec = genesis.matchAll(block, '<strong>Author\\\\(s\\\\):[\\\\s\\\\S]*?</div>');
+          if (authorSec.length) {
+            var aHits = genesis.matchAll(authorSec[0][0], '<a[^>]*>([^<]+)</a>');
+            if (aHits.length) author = genesis.decodeHTML(aHits[0][1]).trim();
+          }
+          var genres = [];
+          var tagSec = genesis.matchAll(block, '<strong>Tag\\\\(s\\\\):[\\\\s\\\\S]*?</div>');
+          if (tagSec.length) {
+            var tHits = genesis.matchAll(tagSec[0][0], '<span>([^<]+)</span>');
+            for (var t = 0; t < tHits.length; t++) {
+              var g = genesis.decodeHTML(tHits[t][1]).replace(/,+$/, "").trim();
+              if (g) genres.push(g);
+            }
+          }
 
           out.push({
             id: sid,
@@ -132,9 +149,9 @@ public enum BuiltInSources {
             siteUrl: seriesUrl,
             title: rawTitle,
             coverUrl: cover,
-            author: "WeebCentral",
-            status: "Ongoing",
-            genres: []
+            author: author,
+            status: status,
+            genres: genres
           });
         }
         return out;
@@ -315,7 +332,7 @@ public enum BuiltInSources {
       name: "MangaKatana",
       baseUrl: "https://mangakatana.com",
       language: "EN",
-      version: "2.2.0",
+      version: "2.3.0",
       isNSFW: false,
 
       getFilters: function() {
@@ -375,6 +392,9 @@ public enum BuiltInSources {
           var imgHits = genesis.matchAll(block, '<img[^>]*src="(https://mangakatana\\\\.com/imgs/cover/[^"]+)"');
           var cover = imgHits.length ? imgHits[0][1] : "";
           var status = block.indexOf("status completed") !== -1 ? "Completed" : "Ongoing";
+          var chHits = genesis.matchAll(block, 'Chapter\\\\s+([0-9]+(?:\\\\.[0-9]+)?)');
+          if (!chHits.length) chHits = genesis.matchAll(block, '/c([0-9]+(?:\\\\.[0-9]+)?)');
+          var lastCh = chHits.length ? parseFloat(chHits[0][1]) : null;
           out.push({
             id: mangaUrl.replace(this.baseUrl + "/manga/", ""),
             url: mangaUrl,
@@ -383,7 +403,8 @@ public enum BuiltInSources {
             coverUrl: cover,
             author: "MangaKatana",
             status: status,
-            genres: []
+            genres: [],
+            lastChapter: lastCh
           });
         }
         return out;
@@ -618,6 +639,196 @@ public enum BuiltInSources {
     };
     """
 
+    public static let rawKumaJS = """
+    var source = {
+      id: "src-rawkuma",
+      name: "RawKuma (JP)",
+      baseUrl: "https://rawkuma.net",
+      language: "JA",
+      version: "2.3.0",
+      isNSFW: false,
+
+      getPopular: function(page, filters) {
+        return this._search("", page, "popular", filters);
+      },
+
+      getLatest: function(page, filters) {
+        return this._search("", page, "updated", filters);
+      },
+
+      search: function(query, page, filters) {
+        var f = filters || {};
+        var order = (f.sortBy === "latest" || f.sortBy === "recentlyAdded") ? "updated" : "popular";
+        return this._search(query, page, order, filters);
+      },
+
+      _search: function(query, page, order, filters) {
+        var f = filters || {};
+        var effectiveOrder = order || ((f.sortBy === "latest" || f.sortBy === "recentlyAdded") ? "updated" : "popular");
+        var body = "action=advanced_search&page=" + Math.max(1, page || 1) + "&orderby=" + genesis.encodeURIComponent(effectiveOrder);
+        var q = String(query || "").trim();
+        if (q) {
+          body += "&query=" + genesis.encodeURIComponent(q);
+        }
+        var html = genesis.httpPost(
+          this.baseUrl + "/wp-admin/admin-ajax.php",
+          body,
+          { "Content-Type": "application/x-www-form-urlencoded", "Referer": this.baseUrl + "/library/" }
+        );
+        if (!html) return [];
+
+        var cards = html.split('<div class="flex rounded-lg overflow-hidden');
+        var out = [];
+        var seen = {};
+        for (var i = 1; i < cards.length; i++) {
+          var block = cards[i];
+          var linkHits = genesis.matchAll(block, 'href="(https://rawkuma\\\\.net/manga/([^/"]+)/)"');
+          if (!linkHits.length) continue;
+          var mangaUrl = linkHits[0][1];
+          var slug = linkHits[0][2];
+          if (!slug || seen[slug]) continue;
+          seen[slug] = true;
+
+          var title = "";
+          var altHits = genesis.matchAll(block, 'alt="([^"]+)"');
+          if (altHits.length) {
+            title = genesis.decodeHTML(altHits[0][1]).trim();
+          }
+          if (!title) {
+            var textHits = genesis.matchAll(block, 'href="https://rawkuma\\\\.net/manga/[^/"]+/"[^>]*>([^<]+)</a>');
+            if (textHits.length) title = genesis.decodeHTML(textHits[0][1]).trim();
+          }
+          if (!title) title = slug.replace(/-/g, " ");
+
+          var imgHits = genesis.matchAll(block, 'src="(https://rawkuma\\\\.net/wp-content/uploads/[^"]+)"');
+          if (!imgHits.length) imgHits = genesis.matchAll(block, '<img[^>]*src="([^"]+)"');
+          var cover = imgHits.length ? imgHits[0][1] : "";
+
+          var chHits = genesis.matchAll(block, 'Chapter\\\\s+([0-9]+(?:\\\\.[0-9]+)?)');
+          var lastCh = chHits.length ? parseFloat(chHits[0][1]) : null;
+
+          var statusHits = genesis.matchAll(block, '<span[^>]*class="[^"]*bg-accent[^"]*"[^>]*>([^<]+)</span>');
+          var status = statusHits.length ? genesis.decodeHTML(statusHits[0][1]).trim() : "Ongoing";
+
+          out.push({
+            id: slug,
+            url: mangaUrl,
+            siteUrl: mangaUrl,
+            title: title,
+            coverUrl: cover,
+            author: "RawKuma (JP)",
+            status: status,
+            genres: [],
+            lastChapter: lastCh
+          });
+        }
+        return out;
+      },
+
+      getChapters: function(mangaUrl, mangaId) {
+        var target = mangaUrl && mangaUrl.indexOf("http") === 0 ? mangaUrl : (this.baseUrl + "/manga/" + mangaId + "/");
+        var html = genesis.httpGet(target, { "Referer": this.baseUrl + "/" });
+        if (!html) return [];
+
+        var idHits = genesis.matchAll(html, 'manga_id=([0-9]+)');
+        if (!idHits.length) idHits = genesis.matchAll(html, 'data-manga-id="([0-9]+)"');
+        var numericId = idHits.length ? idHits[0][1] : "";
+        var out = [];
+        var seen = {};
+
+        if (numericId) {
+          for (var page = 1; page <= 10; page++) {
+            var ajaxUrl = this.baseUrl + "/wp-admin/admin-ajax.php?manga_id=" + numericId + "&page=" + page + "&action=chapter_list";
+            var chunk = genesis.httpGet(ajaxUrl, { "Referer": target });
+            if (!chunk || chunk.indexOf("href=") === -1) break;
+
+            var rowHits = genesis.matchAll(chunk, 'data-chapter-number="([^"]+)"[\\\\s\\\\S]*?href="(https://rawkuma\\\\.net/manga/[^"]+)"');
+            if (!rowHits.length) {
+              var linkOnly = genesis.matchAll(chunk, 'href="(https://rawkuma\\\\.net/manga/[^"]*chapter-([0-9]+(?:\\\\.[0-9]+)?)[^"]*)"');
+              var addedPlain = 0;
+              for (var k = 0; k < linkOnly.length; k++) {
+                var u = linkOnly[k][1];
+                var n = parseFloat(linkOnly[k][2]);
+                if (seen[u]) continue;
+                seen[u] = true;
+                addedPlain++;
+                out.push({
+                  id: u,
+                  url: u,
+                  name: "第" + linkOnly[k][2] + "話",
+                  chapterNumber: n,
+                  scanlator: "RawKuma (JP)"
+                });
+              }
+              if (addedPlain === 0) break;
+              continue;
+            }
+
+            var added = 0;
+            for (var i = 0; i < rowHits.length; i++) {
+              var numStr = rowHits[i][1].trim();
+              var chUrl = rowHits[i][2];
+              if (seen[chUrl]) continue;
+              seen[chUrl] = true;
+              added++;
+              var parsedNum = parseFloat(numStr);
+              out.push({
+                id: chUrl,
+                url: chUrl,
+                name: "第" + numStr + "話",
+                chapterNumber: isNaN(parsedNum) ? (out.length + 1) : parsedNum,
+                scanlator: "RawKuma (JP)"
+              });
+            }
+            if (added === 0) break;
+          }
+        }
+
+        if (!out.length) {
+          var fallbackHits = genesis.matchAll(html, 'href="(https://rawkuma\\\\.net/manga/[^"]*chapter-([0-9]+(?:\\\\.[0-9]+)?)[^"]*)"');
+          for (var j = 0; j < fallbackHits.length; j++) {
+            var fbUrl = fallbackHits[j][1];
+            if (seen[fbUrl]) continue;
+            seen[fbUrl] = true;
+            out.push({
+              id: fbUrl,
+              url: fbUrl,
+              name: "第" + fallbackHits[j][2] + "話",
+              chapterNumber: parseFloat(fallbackHits[j][2]),
+              scanlator: "RawKuma (JP)"
+            });
+          }
+        }
+        return out;
+      },
+
+      getPages: function(chapterUrl, chapterId) {
+        var target = chapterUrl && chapterUrl.indexOf("http") === 0 ? chapterUrl : chapterId;
+        var html = genesis.httpGet(target, { "Referer": this.baseUrl + "/" });
+        if (!html) return [];
+
+        var sectionHits = genesis.matchAll(html, '<section[^>]*data-image-data="1"[^>]*>([\\\\s\\\\S]*?)</section>');
+        var scope = sectionHits.length ? sectionHits[0][1] : html;
+        var imgHits = genesis.matchAll(scope, '<img[^>]*src="(https?://[^"]+)"');
+        var out = [];
+        var seen = {};
+        for (var i = 0; i < imgHits.length; i++) {
+          var imgUrl = imgHits[i][1];
+          if (!sectionHits.length && imgUrl.indexOf("cdn.rawkuma.com") === -1) continue;
+          if (imgUrl.indexOf("/wp-content/themes/") !== -1 || imgUrl.indexOf("logo") !== -1 || imgUrl.indexOf("avatar") !== -1) continue;
+          if (seen[imgUrl]) continue;
+          seen[imgUrl] = true;
+          out.push({
+            index: out.length + 1,
+            imageUrl: imgUrl,
+            headers: { "Referer": target }
+          });
+        }
+        return out;
+      }
+    };
+    """
+
     public static let all: [SourceConfigRecord] = [
         SourceConfigRecord(
             id: "src-mangadex",
@@ -637,7 +848,7 @@ public enum BuiltInSources {
             name: "WeebCentral",
             repoName: "Genesis Built-in JS",
             language: "EN",
-            version: "2.2.0",
+            version: "2.3.0",
             runtime: "GenesisJS",
             baseUrl: "https://weebcentral.com",
             isNSFW: false,
@@ -665,7 +876,7 @@ public enum BuiltInSources {
             name: "MangaKatana",
             repoName: "Genesis Built-in JS",
             language: "EN",
-            version: "2.2.0",
+            version: "2.3.0",
             runtime: "GenesisJS",
             baseUrl: "https://mangakatana.com",
             isNSFW: false,
@@ -687,6 +898,20 @@ public enum BuiltInSources {
             isInstalled: true,
             accentHex: "#8B5CF6",
             scriptBody: dynastyScansJS
+        ),
+        SourceConfigRecord(
+            id: "src-rawkuma",
+            name: "RawKuma (JP)",
+            repoName: "Genesis Built-in JS",
+            language: "JA",
+            version: "2.3.0",
+            runtime: "GenesisJS",
+            baseUrl: "https://rawkuma.net",
+            isNSFW: false,
+            isMain: false,
+            isInstalled: true,
+            accentHex: "#EF4444",
+            scriptBody: rawKumaJS
         )
     ]
 }

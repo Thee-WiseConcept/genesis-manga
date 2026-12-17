@@ -247,6 +247,23 @@ public struct MangaRecord: Codable, FetchableRecord, PersistableRecord, TableRec
     public var hoursRead: Double {
         totalMinutesRead / 60.0
     }
+
+    public var searchSubtitle: String {
+        if totalChapters > 0 {
+            return "\(sourceName) · \(totalChapters) ch"
+        }
+        if let last = lastChapterNumber, last > 0 {
+            let formatted = last.truncatingRemainder(dividingBy: 1) == 0
+                ? "\(Int(last))"
+                : String(format: "%.1f", last)
+            return "\(sourceName) · Ch. \(formatted)"
+        }
+        let cleanStatus = status.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !cleanStatus.isEmpty {
+            return "\(sourceName) · \(cleanStatus)"
+        }
+        return sourceName
+    }
 }
 
 public struct ChapterRecord: Codable, FetchableRecord, PersistableRecord, TableRecord, Identifiable, Hashable, Sendable {
