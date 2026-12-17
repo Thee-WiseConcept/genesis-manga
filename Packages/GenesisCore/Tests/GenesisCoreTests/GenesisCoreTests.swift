@@ -1532,4 +1532,104 @@ struct GenesisCoreTests {
         #expect(hasAuthor == true)
         #expect(hasYear == true)
     }
+
+    @Test("MangaDexSourceProvider parses dynamic tag schema into grouped sections and value map")
+    func testMangaDexDynamicTagSchemaParsing() {
+        let json = """
+        {
+          "result": "ok",
+          "data": [
+            { "id": "uuid-action", "attributes": { "name": { "en": "Action" }, "group": "genre" } },
+            { "id": "uuid-bl", "attributes": { "name": { "en": "Boys' Love" }, "group": "genre" } },
+            { "id": "uuid-gyaru", "attributes": { "name": { "en": "Gyaru" }, "group": "theme" } },
+            { "id": "uuid-4koma", "attributes": { "name": { "en": "4-Koma" }, "group": "format" } },
+            { "id": "uuid-gore", "attributes": { "name": { "en": "Gore" }, "group": "content" } }
+          ]
+        }
+        """.data(using: .utf8)!
+
+        let result = MangaDexSourceProvider.parseTagSchemaResponse(
+            json,
+            sourceId: "src-mangadex",
+            sourceName: "MangaDex"
+        )
+        let actionUUID = result.tagMap["action"]
+        let blUUID = result.tagMap["boys' love"]
+        #expect(actionUUID == "uuid-action")
+        #expect(blUUID == "uuid-bl")
+        #expect(result.schema != nil)
+        if let schema = result.schema {
+            #expect(schema.totalTagCount == 5)
+            #expect(schema.sections.count == 4)
+            #expect(schema.valueByLowerName["gyaru"] == "uuid-gyaru")
+            #expect(schema.valueByLowerName["4-koma"] == "uuid-4koma")
+            #expect(schema.valueByLowerName["gore"] == "uuid-gore")
+        }
+    }
+
+    @Test("JavaScriptSourceProvider and KomgaSourceProvider parse dynamic per-source tag schemas")
+    func testJavaScriptAndKomgaDynamicFilterSchemaParsing() {
+        let jsRich: [String: Any] = [
+            "statuses": ["Ongoing", "Completed"],
+            "types": ["Manga", "Doujinshi"],
+            "supportsCustomTagInput": true,
+            "sections": [
+                [
+                    "id": "site-tags",
+                    "title": "Site Tags",
+                    "isNSFW": false,
+                    "tags": [
+                        ["name": "Isekai", "value": "isekai-slug", "count": 420],
+                        ["name": "Mystery", "value": "mystery-slug", "count": 88]
+                    ]
+                ],
+                [
+                    "id": "site-adult",
+                    "title": "Adult Tags",
+                    "isNSFW": true,
+                    "tags": ["Uncensored", "Vanilla"]
+                ]
+            ]
+        ]
+
+        let richSchema = JavaScriptSourceProvider.parseFilterSchemaObject(
+            jsRich,
+            sourceId: "src-custom",
+            sourceName: "CustomSite"
+        )
+        #expect(richSchema != nil)
+        if let richSchema {
+            #expect(richSchema.totalTagCount == 4)
+            #expect(richSchema.sections.count == 2)
+            #expect(richSchema.sections[1].isNSFW == true)
+            #expect(richSchema.valueByLowerName["isekai"] == "isekai-slug")
+            #expect(richSchema.statuses == ["Ongoing", "Completed"])
+            #expect(richSchema.types == [.manga, .doujinshi])
+        }
+
+        let jsShorthand: [String: Any] = [
+            "genres": ["Action", "Comedy"],
+            "nsfwTags": ["Ecchi"]
+        ]
+        let shortSchema = JavaScriptSourceProvider.parseFilterSchemaObject(
+            jsShorthand,
+            sourceId: "src-short",
+            sourceName: "ShortSite"
+        )
+        #expect(shortSchema != nil)
+        #expect(shortSchema?.totalTagCount == 3)
+        #expect(shortSchema?.sections.last?.isNSFW == true)
+
+        let komgaGenres = "[\"Fantasy\",\"Horror\"]".data(using: .utf8)
+        let komgaTags = "[\"School Life\",\"Vampires\"]".data(using: .utf8)
+        let komgaSchema = KomgaSourceProvider.parseFilterArrays(
+            genresData: komgaGenres,
+            tagsData: komgaTags,
+            sourceId: "src-komga",
+            sourceName: "My Komga"
+        )
+        #expect(komgaSchema != nil)
+        #expect(komgaSchema?.totalTagCount == 4)
+        #expect(komgaSchema?.sections.count == 2)
+    }
 }

@@ -28,11 +28,50 @@ public protocol MangaSourceProvider: Sendable {
     func fetchChapters(mangaUrl: String, mangaId: String) async throws -> [RemoteChapterSummary]
     func fetchPages(chapterUrl: String, chapterId: String) async throws -> [RemotePage]
     func fetchAvailableCovers(mangaUrl: String, mangaId: String) async -> [CoverArtOption]
+    func fetchFilterSchema(forceRefresh: Bool) async -> SourceFilterSchema?
 }
 
 public extension MangaSourceProvider {
     func fetchAvailableCovers(mangaUrl: String, mangaId: String) async -> [CoverArtOption] {
         []
+    }
+
+    func fetchFilterSchema(forceRefresh: Bool) async -> SourceFilterSchema? {
+        nil
+    }
+}
+
+public actor SourceFilterSchemaCache {
+    public static let shared = SourceFilterSchemaCache()
+    private let defaultsKey = "genesis.sourceFilterSchemas.v1"
+    private let ttl: TimeInterval = 24 * 60 * 60
+    private var memory: [String: SourceFilterSchema] = [:]
+    private var loadedFromDisk = false
+
+    private func loadDiskIfNeeded() {
+        guard !loadedFromDisk else { return }
+        loadedFromDisk = true
+        if let data = UserDefaults.standard.data(forKey: defaultsKey),
+           let decoded = try? JSONDecoder().decode([String: SourceFilterSchema].self, from: data) {
+            memory = decoded
+        }
+    }
+
+    public func get(sourceId: String, forceRefresh: Bool = false) -> SourceFilterSchema? {
+        loadDiskIfNeeded()
+        guard !forceRefresh, let cached = memory[sourceId] else { return nil }
+        if Date().timeIntervalSince(cached.fetchedAt) > ttl {
+            return nil
+        }
+        return cached
+    }
+
+    public func save(_ schema: SourceFilterSchema) {
+        loadDiskIfNeeded()
+        memory[schema.sourceId] = schema
+        if let data = try? JSONEncoder().encode(memory) {
+            UserDefaults.standard.set(data, forKey: defaultsKey)
+        }
     }
 }
 
@@ -334,6 +373,25 @@ public struct JavaScriptSourceProvider: MangaSourceProvider, Sendable {
             headers: { "Referer": chapterUrl }
           };
         });
+      },
+
+      // Optional: expose this site's live genres/tags directly inside Search Filters
+      getFilters: function() {
+        return {
+          statuses: ["Ongoing", "Completed"],
+          types: ["Manga", "Manhwa"],
+          supportsCustomTagInput: true,
+          sections: [
+            {
+              id: "genres",
+              title: "Site Genres",
+              tags: [
+                { name: "Action", value: "action" },
+                { name: "Fantasy", value: "fantasy" }
+              ]
+            }
+          ]
+        };
       }
     };
     """
@@ -373,6 +431,12 @@ public struct JavaScriptSourceProvider: MangaSourceProvider, Sendable {
             }
 
             let trimmed = query.query.trimmingCharacters(in: .whitespacesAndNewlines)
+            let includedTagValues = query.filters.includedTags.sorted().map {
+                query.tagValueMap[$0.lowercased()] ?? $0
+            }
+            let excludedTagValues = query.filters.excludedTags.sorted().map {
+                query.tagValueMap[$0.lowercased()] ?? $0
+            }
             var jsFilters: [String: Any] = [
                 "sortBy": query.filters.sortBy.rawValue,
                 "includeNSFW": query.includeNSFW,
@@ -381,6 +445,8 @@ public struct JavaScriptSourceProvider: MangaSourceProvider, Sendable {
                 "types": query.filters.types.map(\.displayName),
                 "includedTags": Array(query.filters.includedTags),
                 "excludedTags": Array(query.filters.excludedTags),
+                "includedTagValues": includedTagValues,
+                "excludedTagValues": excludedTagValues,
                 "includedTagsMode": query.filters.includedTagsMode.rawValue.uppercased(),
                 "excludedTagsMode": query.filters.excludedTagsMode.rawValue.uppercased(),
                 "author": query.filters.authorOrArtist
@@ -444,6 +510,142 @@ public struct JavaScriptSourceProvider: MangaSourceProvider, Sendable {
         }.value
     }
 
+    public func fetchFilterSchema(forceRefresh: Bool = false) async -> SourceFilterSchema? {
+        if let cached = await SourceFilterSchemaCache.shared.get(sourceId: sourceConfig.id, forceRefresh: forceRefresh) {
+            return cached
+        }
+        let script = sourceConfig.scriptBody
+        let cfg = sourceConfig
+        let parsed: SourceFilterSchema? = await Task.detached(priority: .userInitiated) {
+            let challengeBox = ChallengeCaptureBox()
+            guard let ctx = try? Self.makeContext(scriptBody: script, challengeBox: challengeBox),
+                  let sourceObj = ctx.objectForKeyedSubscript("source"),
+                  !sourceObj.isUndefined,
+                  let fn = sourceObj.objectForKeyedSubscript("getFilters"),
+                  !fn.isUndefined else {
+                return nil
+            }
+            guard let result = try? Self.callMethod("getFilters", on: sourceObj, args: [], in: ctx, challengeBox: challengeBox, sourceName: cfg.name),
+                  let raw = result.toObject() as? [String: Any] else {
+                return nil
+            }
+            return Self.parseFilterSchemaObject(raw, sourceId: cfg.id, sourceName: cfg.name)
+        }.value
+
+        if let parsed, parsed.totalTagCount > 0 || !parsed.statuses.isEmpty || !parsed.types.isEmpty {
+            await SourceFilterSchemaCache.shared.save(parsed)
+        }
+        return parsed
+    }
+
+    public static func parseFilterSchemaObject(_ raw: [String: Any], sourceId: String, sourceName: String) -> SourceFilterSchema? {
+        func parseTagsArray(_ array: [Any]?, defaultNSFW: Bool = false) -> [SourceFilterTagOption] {
+            guard let array else { return [] }
+            var out: [SourceFilterTagOption] = []
+            var seen: Set<String> = []
+            for item in array {
+                if let str = item as? String {
+                    let clean = str.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let key = clean.lowercased()
+                    if !clean.isEmpty && !seen.contains(key) {
+                        seen.insert(key)
+                        out.append(SourceFilterTagOption(name: clean, value: clean, isNSFW: defaultNSFW))
+                    }
+                } else if let dict = item as? [String: Any],
+                          let rawName = dict["name"] as? String {
+                    let clean = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let val = ((dict["value"] as? String) ?? (dict["id"] as? String) ?? clean)
+                        .trimmingCharacters(in: .whitespacesAndNewlines)
+                    let key = clean.lowercased()
+                    if !clean.isEmpty && !seen.contains(key) {
+                        seen.insert(key)
+                        let count = (dict["count"] as? Int) ?? (dict["count"] as? NSNumber)?.intValue
+                        let isNSFW = (dict["isNSFW"] as? Bool) ?? defaultNSFW
+                        out.append(SourceFilterTagOption(
+                            id: dict["id"] as? String,
+                            name: clean,
+                            value: val.isEmpty ? clean : val,
+                            count: count,
+                            isNSFW: isNSFW
+                        ))
+                    }
+                }
+            }
+            return out
+        }
+
+        var sections: [SourceFilterSection] = []
+        if let rawSections = raw["sections"] as? [[String: Any]] {
+            for (idx, sec) in rawSections.enumerated() {
+                let title = ((sec["title"] as? String) ?? "Tags").trimmingCharacters(in: .whitespacesAndNewlines)
+                let secId = ((sec["id"] as? String) ?? "\(sourceId)-sec-\(idx)").trimmingCharacters(in: .whitespacesAndNewlines)
+                let isNSFW = (sec["isNSFW"] as? Bool) ?? false
+                let subtitle = (sec["subtitle"] as? String) ?? (isNSFW ? "Source 18+ tags" : "Tap once = + Include · Tap twice = − Exclude")
+                let defaultExpanded = (sec["defaultExpanded"] as? Bool) ?? (idx < 2)
+                let tags = parseTagsArray(sec["tags"] as? [Any], defaultNSFW: isNSFW)
+                if !tags.isEmpty {
+                    sections.append(SourceFilterSection(
+                        id: secId,
+                        title: title.isEmpty ? "Tags" : title,
+                        subtitle: subtitle,
+                        isNSFW: isNSFW,
+                        defaultExpanded: defaultExpanded,
+                        tags: tags
+                    ))
+                }
+            }
+        }
+
+        let shorthandMappings: [(key: String, id: String, title: String, isNSFW: Bool, expanded: Bool)] = [
+            ("genres", "\(sourceId)-genres", "Genres", false, true),
+            ("themes", "\(sourceId)-themes", "Themes", false, false),
+            ("formats", "\(sourceId)-formats", "Format", false, false),
+            ("tags", "\(sourceId)-tags", "\(sourceName) Tags", false, true),
+            ("nsfwTags", "\(sourceId)-nsfw", "18+ / Adult Tags", true, true)
+        ]
+        for spec in shorthandMappings {
+            let tags = parseTagsArray(raw[spec.key] as? [Any], defaultNSFW: spec.isNSFW)
+            if !tags.isEmpty && !sections.contains(where: { $0.id == spec.id }) {
+                sections.append(SourceFilterSection(
+                    id: spec.id,
+                    title: spec.title,
+                    subtitle: spec.isNSFW ? "Source 18+ tags · visible while 18+ mode is enabled" : "Tap once = + Include · Tap twice = − Exclude",
+                    isNSFW: spec.isNSFW,
+                    defaultExpanded: spec.expanded,
+                    tags: tags
+                ))
+            }
+        }
+
+        let statuses = ((raw["statuses"] as? [String]) ?? [])
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        let rawTypes = (raw["types"] as? [String]) ?? []
+        let types: [MangaTypeOption] = rawTypes.compactMap { str in
+            let lower = str.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            return MangaTypeOption.allCases.first {
+                $0.rawValue.lowercased() == lower || $0.displayName.lowercased() == lower
+            }
+        }
+
+        guard !sections.isEmpty || !statuses.isEmpty || !types.isEmpty else { return nil }
+
+        return SourceFilterSchema(
+            sourceId: sourceId,
+            sourceName: sourceName,
+            fetchedAt: Date(),
+            statuses: statuses,
+            types: types,
+            supportsDemographics: (raw["supportsDemographics"] as? Bool) ?? false,
+            supportsContentRating: (raw["supportsContentRating"] as? Bool) ?? false,
+            supportsAuthor: (raw["supportsAuthor"] as? Bool) ?? false,
+            supportsYear: (raw["supportsYear"] as? Bool) ?? false,
+            supportsTagLogic: (raw["supportsTagLogic"] as? Bool) ?? false,
+            supportsCustomTagInput: (raw["supportsCustomTagInput"] as? Bool) ?? true,
+            sections: sections
+        )
+    }
+
     public func fetchChapters(mangaUrl: String, mangaId: String) async throws -> [RemoteChapterSummary] {
         let script = sourceConfig.scriptBody
         let cfg = sourceConfig
@@ -483,6 +685,142 @@ public struct JavaScriptSourceProvider: MangaSourceProvider, Sendable {
                 )
             }
         }.value
+    }
+
+    public func fetchFilterSchema(forceRefresh: Bool = false) async -> SourceFilterSchema? {
+        if let cached = await SourceFilterSchemaCache.shared.get(sourceId: sourceConfig.id, forceRefresh: forceRefresh) {
+            return cached
+        }
+        let script = sourceConfig.scriptBody
+        let cfg = sourceConfig
+        let parsed: SourceFilterSchema? = await Task.detached(priority: .userInitiated) {
+            let challengeBox = ChallengeCaptureBox()
+            guard let ctx = try? Self.makeContext(scriptBody: script, challengeBox: challengeBox),
+                  let sourceObj = ctx.objectForKeyedSubscript("source"),
+                  !sourceObj.isUndefined,
+                  let fn = sourceObj.objectForKeyedSubscript("getFilters"),
+                  !fn.isUndefined else {
+                return nil
+            }
+            guard let result = try? Self.callMethod("getFilters", on: sourceObj, args: [], in: ctx, challengeBox: challengeBox, sourceName: cfg.name),
+                  let raw = result.toObject() as? [String: Any] else {
+                return nil
+            }
+            return Self.parseFilterSchemaObject(raw, sourceId: cfg.id, sourceName: cfg.name)
+        }.value
+
+        if let parsed, parsed.totalTagCount > 0 || !parsed.statuses.isEmpty || !parsed.types.isEmpty {
+            await SourceFilterSchemaCache.shared.save(parsed)
+        }
+        return parsed
+    }
+
+    public static func parseFilterSchemaObject(_ raw: [String: Any], sourceId: String, sourceName: String) -> SourceFilterSchema? {
+        func parseTagsArray(_ array: [Any]?, defaultNSFW: Bool = false) -> [SourceFilterTagOption] {
+            guard let array else { return [] }
+            var out: [SourceFilterTagOption] = []
+            var seen: Set<String> = []
+            for item in array {
+                if let str = item as? String {
+                    let clean = str.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let key = clean.lowercased()
+                    if !clean.isEmpty && !seen.contains(key) {
+                        seen.insert(key)
+                        out.append(SourceFilterTagOption(name: clean, value: clean, isNSFW: defaultNSFW))
+                    }
+                } else if let dict = item as? [String: Any],
+                          let rawName = dict["name"] as? String {
+                    let clean = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let val = ((dict["value"] as? String) ?? (dict["id"] as? String) ?? clean)
+                        .trimmingCharacters(in: .whitespacesAndNewlines)
+                    let key = clean.lowercased()
+                    if !clean.isEmpty && !seen.contains(key) {
+                        seen.insert(key)
+                        let count = (dict["count"] as? Int) ?? (dict["count"] as? NSNumber)?.intValue
+                        let isNSFW = (dict["isNSFW"] as? Bool) ?? defaultNSFW
+                        out.append(SourceFilterTagOption(
+                            id: dict["id"] as? String,
+                            name: clean,
+                            value: val.isEmpty ? clean : val,
+                            count: count,
+                            isNSFW: isNSFW
+                        ))
+                    }
+                }
+            }
+            return out
+        }
+
+        var sections: [SourceFilterSection] = []
+        if let rawSections = raw["sections"] as? [[String: Any]] {
+            for (idx, sec) in rawSections.enumerated() {
+                let title = ((sec["title"] as? String) ?? "Tags").trimmingCharacters(in: .whitespacesAndNewlines)
+                let secId = ((sec["id"] as? String) ?? "\(sourceId)-sec-\(idx)").trimmingCharacters(in: .whitespacesAndNewlines)
+                let isNSFW = (sec["isNSFW"] as? Bool) ?? false
+                let subtitle = (sec["subtitle"] as? String) ?? (isNSFW ? "Source 18+ tags" : "Tap once = + Include · Tap twice = − Exclude")
+                let defaultExpanded = (sec["defaultExpanded"] as? Bool) ?? (idx < 2)
+                let tags = parseTagsArray(sec["tags"] as? [Any], defaultNSFW: isNSFW)
+                if !tags.isEmpty {
+                    sections.append(SourceFilterSection(
+                        id: secId,
+                        title: title.isEmpty ? "Tags" : title,
+                        subtitle: subtitle,
+                        isNSFW: isNSFW,
+                        defaultExpanded: defaultExpanded,
+                        tags: tags
+                    ))
+                }
+            }
+        }
+
+        let shorthandMappings: [(key: String, id: String, title: String, isNSFW: Bool, expanded: Bool)] = [
+            ("genres", "\(sourceId)-genres", "Genres", false, true),
+            ("themes", "\(sourceId)-themes", "Themes", false, false),
+            ("formats", "\(sourceId)-formats", "Format", false, false),
+            ("tags", "\(sourceId)-tags", "\(sourceName) Tags", false, true),
+            ("nsfwTags", "\(sourceId)-nsfw", "18+ / Adult Tags", true, true)
+        ]
+        for spec in shorthandMappings {
+            let tags = parseTagsArray(raw[spec.key] as? [Any], defaultNSFW: spec.isNSFW)
+            if !tags.isEmpty && !sections.contains(where: { $0.id == spec.id }) {
+                sections.append(SourceFilterSection(
+                    id: spec.id,
+                    title: spec.title,
+                    subtitle: spec.isNSFW ? "Source 18+ tags · visible while 18+ mode is enabled" : "Tap once = + Include · Tap twice = − Exclude",
+                    isNSFW: spec.isNSFW,
+                    defaultExpanded: spec.expanded,
+                    tags: tags
+                ))
+            }
+        }
+
+        let statuses = ((raw["statuses"] as? [String]) ?? [])
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        let rawTypes = (raw["types"] as? [String]) ?? []
+        let types: [MangaTypeOption] = rawTypes.compactMap { str in
+            let lower = str.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            return MangaTypeOption.allCases.first {
+                $0.rawValue.lowercased() == lower || $0.displayName.lowercased() == lower
+            }
+        }
+
+        guard !sections.isEmpty || !statuses.isEmpty || !types.isEmpty else { return nil }
+
+        return SourceFilterSchema(
+            sourceId: sourceId,
+            sourceName: sourceName,
+            fetchedAt: Date(),
+            statuses: statuses,
+            types: types,
+            supportsDemographics: (raw["supportsDemographics"] as? Bool) ?? false,
+            supportsContentRating: (raw["supportsContentRating"] as? Bool) ?? false,
+            supportsAuthor: (raw["supportsAuthor"] as? Bool) ?? false,
+            supportsYear: (raw["supportsYear"] as? Bool) ?? false,
+            supportsTagLogic: (raw["supportsTagLogic"] as? Bool) ?? false,
+            supportsCustomTagInput: (raw["supportsCustomTagInput"] as? Bool) ?? true,
+            sections: sections
+        )
     }
 
     public func fetchPages(chapterUrl: String, chapterId: String) async throws -> [RemotePage] {
@@ -695,18 +1033,62 @@ public struct JavaScriptSourceProvider: MangaSourceProvider, Sendable {
 private actor MangaDexTagCache {
     static let shared = MangaDexTagCache()
     private var tagUUIDByLowerName: [String: String] = [:]
+    private var cachedSchema: SourceFilterSchema?
 
-    func loadTagsIfNeeded(apiBase: String, sourceName: String) async -> [String: String] {
-        if !tagUUIDByLowerName.isEmpty {
+    func loadTagsIfNeeded(apiBase: String, sourceName: String, sourceId: String = "src-mangadex", forceRefresh: Bool = false) async -> [String: String] {
+        if !forceRefresh && !tagUUIDByLowerName.isEmpty {
             return tagUUIDByLowerName
         }
         guard let url = URL(string: "\(apiBase)/manga/tag"),
-              let data = try? await SourceHTTP.asyncData(url: url, sourceName: sourceName),
-              let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let list = root["data"] as? [[String: Any]] else {
+              let data = try? await SourceHTTP.asyncData(url: url, sourceName: sourceName) else {
             return tagUUIDByLowerName
         }
+        let parsed = MangaDexSourceProvider.parseTagSchemaResponse(data, sourceId: sourceId, sourceName: sourceName)
+        if !parsed.tagMap.isEmpty {
+            tagUUIDByLowerName = parsed.tagMap
+        }
+        if let schema = parsed.schema {
+            cachedSchema = schema
+            await SourceFilterSchemaCache.shared.save(schema)
+        }
+        return tagUUIDByLowerName
+    }
+
+    func loadSchema(apiBase: String, sourceId: String, sourceName: String, forceRefresh: Bool) async -> SourceFilterSchema? {
+        if !forceRefresh {
+            if let mem = cachedSchema {
+                return mem
+            }
+            if let disk = await SourceFilterSchemaCache.shared.get(sourceId: sourceId, forceRefresh: false) {
+                cachedSchema = disk
+                return disk
+            }
+        }
+        _ = await loadTagsIfNeeded(apiBase: apiBase, sourceName: sourceName, sourceId: sourceId, forceRefresh: true)
+        return cachedSchema
+    }
+}
+
+public struct MangaDexSourceProvider: MangaSourceProvider, Sendable {
+    public let sourceConfig: SourceConfigRecord
+    private let apiBase = "https://api.mangadex.org"
+
+    public init(sourceConfig: SourceConfigRecord) {
+        self.sourceConfig = sourceConfig
+    }
+
+    public static func parseTagSchemaResponse(
+        _ data: Data,
+        sourceId: String,
+        sourceName: String
+    ) -> (tagMap: [String: String], schema: SourceFilterSchema?) {
+        guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let list = root["data"] as? [[String: Any]] else {
+            return ([:], nil)
+        }
         var map: [String: String] = [:]
+        var grouped: [String: [SourceFilterTagOption]] = [:]
+
         for entry in list {
             guard let id = entry["id"] as? String,
                   let attrs = entry["attributes"] as? [String: Any],
@@ -717,20 +1099,64 @@ private actor MangaDexTagCache {
                     map[norm] = id
                 }
             }
+            let englishName = (nameMap["en"] ?? nameMap.values.first ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !englishName.isEmpty else { continue }
+            let group = ((attrs["group"] as? String) ?? "genre").lowercased()
+            let option = SourceFilterTagOption(id: id, name: englishName, value: id, isNSFW: false)
+            grouped[group, default: []].append(option)
         }
-        if !map.isEmpty {
-            tagUUIDByLowerName = map
+
+        let specs: [(group: String, id: String, title: String, subtitle: String, expanded: Bool)] = [
+            ("genre", "md-genre", "Genres", "Live from MangaDex · tap once = + Include · twice = − Exclude", true),
+            ("theme", "md-theme", "Themes", "Live from MangaDex · tap once = + Include · twice = − Exclude", true),
+            ("format", "md-format", "Format", "MangaDex format tags · tap to Include/Exclude", false),
+            ("content", "md-content", "Content Warnings", "Tap once = + Include · twice = − Exclude", true)
+        ]
+
+        var sections: [SourceFilterSection] = []
+        for spec in specs {
+            let sorted = (grouped[spec.group] ?? []).sorted {
+                $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending
+            }
+            if !sorted.isEmpty {
+                sections.append(SourceFilterSection(
+                    id: spec.id,
+                    title: spec.title,
+                    subtitle: spec.subtitle,
+                    isNSFW: false,
+                    defaultExpanded: spec.expanded,
+                    tags: sorted
+                ))
+            }
         }
-        return tagUUIDByLowerName
+
+        let schema: SourceFilterSchema? = sections.isEmpty
+            ? nil
+            : SourceFilterSchema(
+                sourceId: sourceId,
+                sourceName: sourceName,
+                fetchedAt: Date(),
+                statuses: SearchFilterCatalog.statuses,
+                types: MangaTypeOption.allCases,
+                supportsDemographics: true,
+                supportsContentRating: true,
+                supportsAuthor: true,
+                supportsYear: true,
+                supportsTagLogic: true,
+                supportsCustomTagInput: false,
+                sections: sections
+            )
+        return (map, schema)
     }
-}
 
-public struct MangaDexSourceProvider: MangaSourceProvider, Sendable {
-    public let sourceConfig: SourceConfigRecord
-    private let apiBase = "https://api.mangadex.org"
-
-    public init(sourceConfig: SourceConfigRecord) {
-        self.sourceConfig = sourceConfig
+    public func fetchFilterSchema(forceRefresh: Bool = false) async -> SourceFilterSchema? {
+        await MangaDexTagCache.shared.loadSchema(
+            apiBase: apiBase,
+            sourceId: sourceConfig.id,
+            sourceName: sourceConfig.name,
+            forceRefresh: forceRefresh
+        )
     }
 
     public static func buildFeedQueryItems(
@@ -1328,6 +1754,12 @@ public struct KomgaSourceProvider: MangaSourceProvider, Sendable {
         } else {
             items.append(URLQueryItem(name: "sort", value: "metadata.titleSort,asc"))
         }
+        if !query.filters.includedTags.isEmpty {
+            for tag in query.filters.includedTags.sorted() {
+                let resolved = query.tagValueMap[tag.lowercased()] ?? tag
+                items.append(URLQueryItem(name: "tag", value: resolved))
+            }
+        }
         comps.queryItems = items
         guard let url = comps.url else { throw SourceRuntimeError.invalidURL(sourceConfig.baseUrl) }
 
@@ -1337,6 +1769,82 @@ public struct KomgaSourceProvider: MangaSourceProvider, Sendable {
             sourceName: sourceConfig.name
         )
         return Self.parseSeriesResponse(data, sourceConfig: sourceConfig)
+    }
+
+    public func fetchFilterSchema(forceRefresh: Bool = false) async -> SourceFilterSchema? {
+        if let cached = await SourceFilterSchemaCache.shared.get(sourceId: sourceConfig.id, forceRefresh: forceRefresh) {
+            return cached
+        }
+        let headers = SourceHTTP.authHeaders(for: sourceConfig)
+        async let genresData = try? SourceHTTP.asyncData(url: URL(string: "\(cleanBase)/api/v1/genres")!, headers: headers, sourceName: sourceConfig.name)
+        async let tagsData = try? SourceHTTP.asyncData(url: URL(string: "\(cleanBase)/api/v1/tags")!, headers: headers, sourceName: sourceConfig.name)
+        let gData = await genresData
+        let tData = await tagsData
+        guard let schema = Self.parseFilterArrays(genresData: gData, tagsData: tData, sourceId: sourceConfig.id, sourceName: sourceConfig.name) else {
+            return nil
+        }
+        await SourceFilterSchemaCache.shared.save(schema)
+        return schema
+    }
+
+    public static func parseFilterArrays(
+        genresData: Data?,
+        tagsData: Data?,
+        sourceId: String,
+        sourceName: String
+    ) -> SourceFilterSchema? {
+        func decodeStrings(_ data: Data?) -> [SourceFilterTagOption] {
+            guard let data,
+                  let arr = try? JSONSerialization.jsonObject(with: data) as? [String] else { return [] }
+            var seen: Set<String> = []
+            return arr.compactMap { raw in
+                let clean = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                let key = clean.lowercased()
+                guard !clean.isEmpty, !seen.contains(key) else { return nil }
+                seen.insert(key)
+                return SourceFilterTagOption(name: clean, value: clean, isNSFW: false)
+            }
+            .sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+        }
+
+        var sections: [SourceFilterSection] = []
+        let genres = decodeStrings(genresData)
+        if !genres.isEmpty {
+            sections.append(SourceFilterSection(
+                id: "\(sourceId)-komga-genres",
+                title: "Server Genres",
+                subtitle: "Live from Komga · tap to Include/Exclude",
+                isNSFW: false,
+                defaultExpanded: true,
+                tags: genres
+            ))
+        }
+        let tags = decodeStrings(tagsData)
+        if !tags.isEmpty {
+            sections.append(SourceFilterSection(
+                id: "\(sourceId)-komga-tags",
+                title: "Server Tags",
+                subtitle: "Live from Komga · tap to Include/Exclude",
+                isNSFW: false,
+                defaultExpanded: genres.isEmpty,
+                tags: tags
+            ))
+        }
+        guard !sections.isEmpty else { return nil }
+        return SourceFilterSchema(
+            sourceId: sourceId,
+            sourceName: sourceName,
+            fetchedAt: Date(),
+            statuses: ["Ongoing", "Completed", "Hiatus", "Abandoned"],
+            types: [],
+            supportsDemographics: false,
+            supportsContentRating: false,
+            supportsAuthor: false,
+            supportsYear: false,
+            supportsTagLogic: false,
+            supportsCustomTagInput: true,
+            sections: sections
+        )
     }
 
     public func fetchChapters(mangaUrl: String, mangaId: String) async throws -> [RemoteChapterSummary] {
@@ -1648,6 +2156,14 @@ public struct SourceEngine: Sendable {
             return true
         }
         return false
+    }
+
+    public func fetchFilterSchema(for source: SourceConfigRecord, forceRefresh: Bool = false) async -> SourceFilterSchema? {
+        guard canFetchLive(source: source),
+              let prov = try? provider(for: source) else {
+            return nil
+        }
+        return await prov.fetchFilterSchema(forceRefresh: forceRefresh)
     }
 
     public func provider(for source: SourceConfigRecord) throws -> any MangaSourceProvider {

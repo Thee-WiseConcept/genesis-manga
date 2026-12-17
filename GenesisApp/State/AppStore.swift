@@ -177,6 +177,8 @@ public final class AppStore {
     public var browseFilterTheme: String = ""
     public var browseFilterDate: String = "Any time"
     public var browseFilters: SearchFilterState = SearchFilterState()
+    public var sourceFilterSchemas: [String: SourceFilterSchema] = [:]
+    public var isLoadingFilterSchema: Bool = false
 
     public var liveSearchResults: [MangaRecord] = []
     public var isLoadingLiveFeed: Bool = false
@@ -591,6 +593,7 @@ public final class AppStore {
             let allowNSFW = nsfwMode != .hide
 
             let provider = try sourceEngine.provider(for: source)
+            let tagValueMap = sourceFilterSchemas[source.id]?.valueByLowerName ?? [:]
             let items = try await provider.fetchFeed(
                 query: SourceSearchQuery(
                     query: query,
@@ -599,7 +602,8 @@ public final class AppStore {
                     includeNSFW: allowNSFW,
                     status: status,
                     genre: genre,
-                    filters: activeFilters
+                    filters: activeFilters,
+                    tagValueMap: tagValueMap
                 )
             )
             let byID = Dictionary(uniqueKeysWithValues: allManga.map { ($0.id, $0) })
@@ -639,6 +643,14 @@ public final class AppStore {
         }
     }
 
+    public func loadFilterSchema(for source: SourceConfigRecord, forceRefresh: Bool = false) async {
+        isLoadingFilterSchema = true
+        defer { isLoadingFilterSchema = false }
+        if let schema = await sourceEngine.fetchFilterSchema(for: source, forceRefresh: forceRefresh) {
+            sourceFilterSchemas[source.id] = schema
+        }
+    }
+
     public func loadMoreLiveFeed(
         source: SourceConfigRecord,
         query: String,
@@ -654,6 +666,7 @@ public final class AppStore {
             var activeFilters = browseFilters
             activeFilters.sanitizeForNSFW(allowed: nsfwMode != .hide)
             let provider = try sourceEngine.provider(for: source)
+            let tagValueMap = sourceFilterSchemas[source.id]?.valueByLowerName ?? [:]
             let items = try await provider.fetchFeed(
                 query: SourceSearchQuery(
                     query: query,
@@ -662,7 +675,8 @@ public final class AppStore {
                     includeNSFW: nsfwMode != .hide,
                     status: status,
                     genre: genre,
-                    filters: activeFilters
+                    filters: activeFilters,
+                    tagValueMap: tagValueMap
                 )
             )
             let byID = Dictionary(uniqueKeysWithValues: allManga.map { ($0.id, $0) })
@@ -741,6 +755,7 @@ public final class AppStore {
         let engine = self.sourceEngine
         let totalSources = eligible.count
         let frozenFilters = activeFilters
+        let schemaSnapshot = self.sourceFilterSchemas
 
         isSearchingAllSources = true
         globalSearchLastQuery = trimmed.isEmpty ? "Filtered Search" : trimmed
@@ -757,6 +772,7 @@ public final class AppStore {
 
             await withTaskGroup(of: (String, [MangaRecord], Bool).self) { group in
                 for src in eligible {
+                    let tagValueMap = schemaSnapshot[src.id]?.valueByLowerName ?? [:]
                     group.addTask {
                         do {
                             let provider = try engine.provider(for: src)
@@ -768,7 +784,8 @@ public final class AppStore {
                                     includeNSFW: includeNSFW,
                                     status: stFilter,
                                     genre: gFilter,
-                                    filters: frozenFilters
+                                    filters: frozenFilters,
+                                    tagValueMap: tagValueMap
                                 )
                             )
                             let mapped = items.map { summary in

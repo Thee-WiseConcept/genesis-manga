@@ -1007,6 +1007,120 @@ public enum SearchFilterCatalog: Sendable {
     }
 }
 
+public struct SourceFilterTagOption: Codable, Hashable, Sendable, Identifiable {
+    public var id: String
+    public var name: String
+    public var value: String
+    public var count: Int?
+    public var isNSFW: Bool
+
+    public init(
+        id: String? = nil,
+        name: String,
+        value: String? = nil,
+        count: Int? = nil,
+        isNSFW: Bool = false
+    ) {
+        let resolvedValue = (value?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
+            ? value!.trimmingCharacters(in: .whitespacesAndNewlines)
+            : name
+        self.id = id ?? "\(resolvedValue.lowercased())::\(name.lowercased())"
+        self.name = name
+        self.value = resolvedValue
+        self.count = count
+        self.isNSFW = isNSFW
+    }
+}
+
+public struct SourceFilterSection: Codable, Hashable, Sendable, Identifiable {
+    public var id: String
+    public var title: String
+    public var subtitle: String
+    public var isNSFW: Bool
+    public var defaultExpanded: Bool
+    public var tags: [SourceFilterTagOption]
+
+    public init(
+        id: String,
+        title: String,
+        subtitle: String = "",
+        isNSFW: Bool = false,
+        defaultExpanded: Bool = true,
+        tags: [SourceFilterTagOption]
+    ) {
+        self.id = id
+        self.title = title
+        self.subtitle = subtitle
+        self.isNSFW = isNSFW
+        self.defaultExpanded = defaultExpanded
+        self.tags = tags
+    }
+}
+
+public struct SourceFilterSchema: Codable, Hashable, Sendable {
+    public var sourceId: String
+    public var sourceName: String
+    public var fetchedAt: Date
+    public var statuses: [String]
+    public var types: [MangaTypeOption]
+    public var supportsDemographics: Bool
+    public var supportsContentRating: Bool
+    public var supportsAuthor: Bool
+    public var supportsYear: Bool
+    public var supportsTagLogic: Bool
+    public var supportsCustomTagInput: Bool
+    public var sections: [SourceFilterSection]
+
+    public init(
+        sourceId: String,
+        sourceName: String,
+        fetchedAt: Date = Date(),
+        statuses: [String] = [],
+        types: [MangaTypeOption] = [],
+        supportsDemographics: Bool = false,
+        supportsContentRating: Bool = false,
+        supportsAuthor: Bool = false,
+        supportsYear: Bool = false,
+        supportsTagLogic: Bool = false,
+        supportsCustomTagInput: Bool = true,
+        sections: [SourceFilterSection] = []
+    ) {
+        self.sourceId = sourceId
+        self.sourceName = sourceName
+        self.fetchedAt = fetchedAt
+        self.statuses = statuses
+        self.types = types
+        self.supportsDemographics = supportsDemographics
+        self.supportsContentRating = supportsContentRating
+        self.supportsAuthor = supportsAuthor
+        self.supportsYear = supportsYear
+        self.supportsTagLogic = supportsTagLogic
+        self.supportsCustomTagInput = supportsCustomTagInput
+        self.sections = sections
+    }
+
+    public var totalTagCount: Int {
+        sections.reduce(0) { $0 + $1.tags.count }
+    }
+
+    public var allTagNamesLowercased: Set<String> {
+        Set(sections.flatMap(\.tags).map { $0.name.lowercased() })
+    }
+
+    public var valueByLowerName: [String: String] {
+        var map: [String: String] = [:]
+        for section in sections {
+            for tag in section.tags {
+                let key = tag.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                if !key.isEmpty && map[key] == nil {
+                    map[key] = tag.value
+                }
+            }
+        }
+        return map
+    }
+}
+
 public struct SourceSearchQuery: Codable, Hashable, Sendable {
     public var query: String
     public var page: Int
@@ -1015,6 +1129,7 @@ public struct SourceSearchQuery: Codable, Hashable, Sendable {
     public var status: String?
     public var genre: String?
     public var filters: SearchFilterState
+    public var tagValueMap: [String: String]
 
     public init(
         query: String = "",
@@ -1023,7 +1138,8 @@ public struct SourceSearchQuery: Codable, Hashable, Sendable {
         includeNSFW: Bool = false,
         status: String? = nil,
         genre: String? = nil,
-        filters: SearchFilterState = SearchFilterState()
+        filters: SearchFilterState = SearchFilterState(),
+        tagValueMap: [String: String] = [:]
     ) {
         self.query = query
         self.page = max(1, page)
@@ -1032,6 +1148,7 @@ public struct SourceSearchQuery: Codable, Hashable, Sendable {
         self.status = status
         self.genre = genre
         self.filters = filters
+        self.tagValueMap = tagValueMap
     }
 }
 

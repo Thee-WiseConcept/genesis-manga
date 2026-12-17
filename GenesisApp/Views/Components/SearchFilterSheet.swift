@@ -15,6 +15,7 @@ public struct SearchFilterSheet: View {
     @State private var showThemesExpanded = true
     @State private var showFormatExpanded = false
     @State private var showNSFWExpanded = true
+    @State private var expandedSections: [String: Bool] = [:]
 
     public init(activeSource: SourceConfigRecord?, onApply: @escaping () -> Void) {
         self.activeSource = activeSource
@@ -65,6 +66,7 @@ public struct SearchFilterSheet: View {
     public var body: some View {
         let p = store.palette
         let caps = SearchFilterCatalog.capabilities(for: activeSource)
+        let liveSchema = activeSource.flatMap { store.sourceFilterSchemas[$0.id] }
 
         NavigationStack {
             ZStack(alignment: .bottom) {
@@ -72,64 +74,101 @@ public struct SearchFilterSheet: View {
 
                 ScrollView(.vertical, showsIndicators: false) {
                     VStack(alignment: .leading, spacing: 14) {
-                        capabilityBanner(caps, palette: p)
+                        capabilityBanner(caps, schema: liveSchema, palette: p)
                         sortCard(palette: p)
-                        statusAndTypeCard(palette: p)
+                        statusAndTypeCard(schema: liveSchema, palette: p)
                         contentRatingAndDateCard(palette: p)
                         authorAndYearCard(palette: p)
-                        tagsMatchModeCard(palette: p)
-                        if !hasQuery || !filteredGenres.isEmpty {
-                            tagSectionCard(
-                                title: "Genres",
-                                subtitle: "Tap once to Include (+), twice to Exclude (−)",
-                                tags: filteredGenres,
-                                isNSFWSection: false,
-                                palette: p
-                            )
-                        }
-                        if !hasQuery || !filteredThemes.isEmpty {
-                            collapsibleTagSectionCard(
-                                title: "Themes (\(filteredThemes.count))",
-                                subtitle: "Tap once = + Include · Tap twice = − Exclude",
-                                tags: filteredThemes,
-                                isExpanded: hasQuery || showThemesExpanded,
-                                isNSFWSection: false,
-                                onToggle: { showThemesExpanded.toggle() },
-                                palette: p
-                            )
-                        }
-                        if !hasQuery || !filteredFormatTags.isEmpty {
-                            let hasActiveFormatTag = SearchFilterCatalog.formatTags.contains { draft.tagState($0) != .none }
-                            collapsibleTagSectionCard(
-                                title: "Format (\(filteredFormatTags.count))",
-                                subtitle: "MangaDex format tags · tap to Include/Exclude",
-                                tags: filteredFormatTags,
-                                isExpanded: hasQuery || showFormatExpanded || hasActiveFormatTag,
-                                isNSFWSection: false,
-                                onToggle: { showFormatExpanded.toggle() },
-                                palette: p
-                            )
-                        }
-                        if !hasQuery || !filteredContentWarnings.isEmpty {
-                            tagSectionCard(
-                                title: "Content Warnings",
-                                subtitle: "Tap once to Include (+), twice to Exclude (−)",
-                                tags: filteredContentWarnings,
-                                isNSFWSection: false,
-                                palette: p
-                            )
-                        }
-                        if allowNSFW && (!hasQuery || !filteredNSFWTags.isEmpty) {
-                            collapsibleTagSectionCard(
-                                title: "18+ / Adult Tags (\(filteredNSFWTags.count))",
-                                subtitle: "HentaiFox-style adult tags · visible while 18+ mode is enabled",
-                                tags: filteredNSFWTags,
-                                isExpanded: hasQuery || showNSFWExpanded,
-                                isNSFWSection: true,
-                                onToggle: { showNSFWExpanded.toggle() },
-                                palette: p
-                            )
-                            .accessibilityIdentifier("filter-nsfw-section")
+                        tagsMatchModeCard(schema: liveSchema, palette: p)
+
+                        if let liveSchema, !liveSchema.sections.isEmpty {
+                            let visibleSections = liveSchema.sections.filter { allowNSFW || !$0.isNSFW }
+                            ForEach(visibleSections) { section in
+                                let q = tagFilterQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                                let filteredTags = q.isEmpty
+                                    ? section.tags
+                                    : section.tags.filter { $0.name.lowercased().contains(q) }
+                                if !hasQuery || !filteredTags.isEmpty {
+                                    let hasActiveInSection = section.tags.contains { draft.tagState($0.name) != .none }
+                                    let isExpanded = hasQuery || hasActiveInSection || (expandedSections[section.id] ?? section.defaultExpanded)
+                                    dynamicTagSectionCard(
+                                        title: "\(section.title) (\(filteredTags.count))",
+                                        subtitle: section.subtitle.isEmpty ? "Tap once = + Include · Tap twice = − Exclude" : section.subtitle,
+                                        tags: filteredTags,
+                                        isExpanded: isExpanded,
+                                        isNSFWSection: section.isNSFW,
+                                        onToggle: { expandedSections[section.id] = !(expandedSections[section.id] ?? section.defaultExpanded) },
+                                        palette: p
+                                    )
+                                }
+                            }
+
+                            if allowNSFW && !visibleSections.contains(where: \.isNSFW) && (!hasQuery || !filteredNSFWTags.isEmpty) {
+                                collapsibleTagSectionCard(
+                                    title: "18+ / Adult Tags (\(filteredNSFWTags.count))",
+                                    subtitle: "HentaiFox-style adult tags · visible while 18+ mode is enabled",
+                                    tags: filteredNSFWTags,
+                                    isExpanded: hasQuery || showNSFWExpanded,
+                                    isNSFWSection: true,
+                                    onToggle: { showNSFWExpanded.toggle() },
+                                    palette: p
+                                )
+                                .accessibilityIdentifier("filter-nsfw-section")
+                            }
+                        } else {
+                            if !hasQuery || !filteredGenres.isEmpty {
+                                tagSectionCard(
+                                    title: "Genres",
+                                    subtitle: "Tap once to Include (+), twice to Exclude (−)",
+                                    tags: filteredGenres,
+                                    isNSFWSection: false,
+                                    palette: p
+                                )
+                            }
+                            if !hasQuery || !filteredThemes.isEmpty {
+                                collapsibleTagSectionCard(
+                                    title: "Themes (\(filteredThemes.count))",
+                                    subtitle: "Tap once = + Include · Tap twice = − Exclude",
+                                    tags: filteredThemes,
+                                    isExpanded: hasQuery || showThemesExpanded,
+                                    isNSFWSection: false,
+                                    onToggle: { showThemesExpanded.toggle() },
+                                    palette: p
+                                )
+                            }
+                            if !hasQuery || !filteredFormatTags.isEmpty {
+                                let hasActiveFormatTag = SearchFilterCatalog.formatTags.contains { draft.tagState($0) != .none }
+                                collapsibleTagSectionCard(
+                                    title: "Format (\(filteredFormatTags.count))",
+                                    subtitle: "MangaDex format tags · tap to Include/Exclude",
+                                    tags: filteredFormatTags,
+                                    isExpanded: hasQuery || showFormatExpanded || hasActiveFormatTag,
+                                    isNSFWSection: false,
+                                    onToggle: { showFormatExpanded.toggle() },
+                                    palette: p
+                                )
+                            }
+                            if !hasQuery || !filteredContentWarnings.isEmpty {
+                                tagSectionCard(
+                                    title: "Content Warnings",
+                                    subtitle: "Tap once to Include (+), twice to Exclude (−)",
+                                    tags: filteredContentWarnings,
+                                    isNSFWSection: false,
+                                    palette: p
+                                )
+                            }
+                            if allowNSFW && (!hasQuery || !filteredNSFWTags.isEmpty) {
+                                collapsibleTagSectionCard(
+                                    title: "18+ / Adult Tags (\(filteredNSFWTags.count))",
+                                    subtitle: "HentaiFox-style adult tags · visible while 18+ mode is enabled",
+                                    tags: filteredNSFWTags,
+                                    isExpanded: hasQuery || showNSFWExpanded,
+                                    isNSFWSection: true,
+                                    onToggle: { showNSFWExpanded.toggle() },
+                                    palette: p
+                                )
+                                .accessibilityIdentifier("filter-nsfw-section")
+                            }
                         }
                     }
                     .padding(.horizontal, 16)
@@ -158,6 +197,11 @@ public struct SearchFilterSheet: View {
         }
         .tint(p.action)
         .preferredColorScheme(p.colorScheme)
+        .task(id: activeSource?.id) {
+            if let src = activeSource {
+                await store.loadFilterSchema(for: src)
+            }
+        }
         .onAppear {
             var initial = store.browseFilters
             initial.sanitizeForNSFW(allowed: allowNSFW)
@@ -169,18 +213,35 @@ public struct SearchFilterSheet: View {
 
     // MARK: - Cards
 
-    private func capabilityBanner(_ caps: SearchFilterCatalog.SourceFilterCapabilities, palette p: GenesisPalette) -> some View {
+    private func capabilityBanner(
+        _ caps: SearchFilterCatalog.SourceFilterCapabilities,
+        schema: SourceFilterSchema?,
+        palette p: GenesisPalette
+    ) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 8) {
                 Text(caps.sourceLabel)
                     .font(.subheadline.weight(.bold))
                     .foregroundStyle(p.text)
-                Text(caps.badgeText)
-                    .font(.caption2.weight(.bold))
-                    .foregroundStyle(p.actionText)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 3)
-                    .background(p.actionSoft, in: Capsule())
+                if let schema, schema.totalTagCount > 0 {
+                    Text("Live · \(schema.totalTagCount) tags")
+                        .font(.caption2.weight(.bold))
+                        .foregroundStyle(Color.green)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(Color.green.opacity(0.16), in: Capsule())
+                } else {
+                    Text(caps.badgeText)
+                        .font(.caption2.weight(.bold))
+                        .foregroundStyle(p.actionText)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(p.actionSoft, in: Capsule())
+                }
+                if store.isLoadingFilterSchema {
+                    ProgressView()
+                        .scaleEffect(0.7)
+                }
                 Spacer()
                 if draft.activeFilterCount > 0 {
                     Text("\(draft.activeFilterCount) active")
@@ -189,6 +250,21 @@ public struct SearchFilterSheet: View {
                         .padding(.horizontal, 8)
                         .padding(.vertical, 3)
                         .background(p.action, in: Capsule())
+                }
+                if let src = activeSource {
+                    Button {
+                        Haptics.selection()
+                        Task { await store.loadFilterSchema(for: src, forceRefresh: true) }
+                    } label: {
+                        Image(systemName: "arrow.clockwise")
+                            .font(.caption.weight(.bold))
+                            .foregroundStyle(p.actionText)
+                            .frame(width: 26, height: 26)
+                            .background(p.surface2, in: Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(store.isLoadingFilterSchema)
+                    .accessibilityIdentifier("filter-refresh-schema-btn")
                 }
             }
             Text(caps.note)
@@ -226,8 +302,12 @@ public struct SearchFilterSheet: View {
         }
     }
 
-    private func statusAndTypeCard(palette p: GenesisPalette) -> some View {
-        filterCard(title: "Status & Format", palette: p) {
+    private func statusAndTypeCard(schema: SourceFilterSchema?, palette p: GenesisPalette) -> some View {
+        let statusOptions = (schema?.statuses.isEmpty == false) ? schema!.statuses : SearchFilterCatalog.statuses
+        let typeOptions = (schema?.types.isEmpty == false) ? schema!.types : MangaTypeOption.allCases
+        let showDemographics = schema?.supportsDemographics ?? true
+
+        return filterCard(title: "Status & Format", palette: p) {
             VStack(alignment: .leading, spacing: 12) {
                 VStack(alignment: .leading, spacing: 6) {
                     Text("PUBLICATION STATUS")
@@ -235,7 +315,7 @@ public struct SearchFilterSheet: View {
                         .tracking(0.6)
                         .foregroundStyle(p.textMuted)
                     FlowChipLayout(spacing: 8) {
-                        ForEach(SearchFilterCatalog.statuses, id: \.self) { st in
+                        ForEach(statusOptions, id: \.self) { st in
                             let selected = draft.statuses.contains(st)
                             Button {
                                 Haptics.selection()
@@ -257,32 +337,34 @@ public struct SearchFilterSheet: View {
                     }
                 }
 
-                Divider().overlay(p.cardRim)
+                if showDemographics {
+                    Divider().overlay(p.cardRim)
 
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("MAGAZINE DEMOGRAPHIC")
-                        .font(.caption2.weight(.bold))
-                        .tracking(0.6)
-                        .foregroundStyle(p.textMuted)
-                    FlowChipLayout(spacing: 8) {
-                        ForEach(PublicationDemographic.allCases) { demo in
-                            let selected = draft.demographics.contains(demo)
-                            Button {
-                                Haptics.selection()
-                                if selected {
-                                    draft.demographics.remove(demo)
-                                } else {
-                                    draft.demographics.insert(demo)
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("MAGAZINE DEMOGRAPHIC")
+                            .font(.caption2.weight(.bold))
+                            .tracking(0.6)
+                            .foregroundStyle(p.textMuted)
+                        FlowChipLayout(spacing: 8) {
+                            ForEach(PublicationDemographic.allCases) { demo in
+                                let selected = draft.demographics.contains(demo)
+                                Button {
+                                    Haptics.selection()
+                                    if selected {
+                                        draft.demographics.remove(demo)
+                                    } else {
+                                        draft.demographics.insert(demo)
+                                    }
+                                } label: {
+                                    Text(demo.displayName)
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(selected ? p.onAction : p.text)
+                                        .padding(.horizontal, 12)
+                                        .padding(.vertical, 7)
+                                        .background(selected ? p.action : p.surface2, in: Capsule())
                                 }
-                            } label: {
-                                Text(demo.displayName)
-                                    .font(.caption.weight(.semibold))
-                                    .foregroundStyle(selected ? p.onAction : p.text)
-                                    .padding(.horizontal, 12)
-                                    .padding(.vertical, 7)
-                                    .background(selected ? p.action : p.surface2, in: Capsule())
+                                .buttonStyle(.plain)
                             }
-                            .buttonStyle(.plain)
                         }
                     }
                 }
@@ -295,7 +377,7 @@ public struct SearchFilterSheet: View {
                         .tracking(0.6)
                         .foregroundStyle(p.textMuted)
                     FlowChipLayout(spacing: 8) {
-                        ForEach(MangaTypeOption.allCases) { typeOpt in
+                        ForEach(typeOptions) { typeOpt in
                             let selected = draft.types.contains(typeOpt)
                             Button {
                                 Haptics.selection()
@@ -470,14 +552,23 @@ public struct SearchFilterSheet: View {
         .buttonStyle(.plain)
     }
 
-    private func tagsMatchModeCard(palette p: GenesisPalette) -> some View {
-        filterCard(title: "Tags & Logic (AND / OR)", palette: p) {
+    private func tagsMatchModeCard(schema: SourceFilterSchema?, palette p: GenesisPalette) -> some View {
+        let trimmedQuery = tagFilterQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        let knownNames: Set<String> = {
+            if let schema, !schema.sections.isEmpty {
+                return schema.allTagNamesLowercased
+            }
+            return Set((SearchFilterCatalog.genres + SearchFilterCatalog.themes + SearchFilterCatalog.formatTags + SearchFilterCatalog.contentWarningTags + SearchFilterCatalog.nsfwTags).map { $0.lowercased() })
+        }()
+        let canQuickAdd = !trimmedQuery.isEmpty && !knownNames.contains(trimmedQuery.lowercased())
+
+        return filterCard(title: "Tags & Logic (AND / OR)", palette: p) {
             VStack(alignment: .leading, spacing: 10) {
                 HStack(spacing: 8) {
                     Image(systemName: "magnifyingglass")
                         .font(.caption)
                         .foregroundStyle(p.textMuted)
-                    TextField("Search genres, themes, formats, or tags...", text: $tagFilterQuery)
+                    TextField("Search or add any custom tag...", text: $tagFilterQuery)
                         .font(.subheadline)
                         .foregroundStyle(p.text)
                         .autocorrectionDisabled()
@@ -493,6 +584,40 @@ public struct SearchFilterSheet: View {
                 .padding(.horizontal, 12)
                 .padding(.vertical, 9)
                 .background(p.surface2, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+
+                if canQuickAdd {
+                    HStack(spacing: 8) {
+                        Button {
+                            Haptics.selection()
+                            draft.excludedTags.remove(trimmedQuery)
+                            draft.includedTags.insert(trimmedQuery)
+                            tagFilterQuery = ""
+                        } label: {
+                            Text("+ Include \"\(trimmedQuery)\"")
+                                .font(.caption.weight(.bold))
+                                .foregroundStyle(p.onAction)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 6)
+                                .background(p.action, in: Capsule())
+                        }
+                        .buttonStyle(.plain)
+
+                        Button {
+                            Haptics.selection()
+                            draft.includedTags.remove(trimmedQuery)
+                            draft.excludedTags.insert(trimmedQuery)
+                            tagFilterQuery = ""
+                        } label: {
+                            Text("− Exclude \"\(trimmedQuery)\"")
+                                .font(.caption.weight(.bold))
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 6)
+                                .background(Color(hex: "#D93648"), in: Capsule())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
 
                 HStack(spacing: 12) {
                     VStack(alignment: .leading, spacing: 4) {
@@ -623,7 +748,63 @@ public struct SearchFilterSheet: View {
         )
     }
 
-    private func tagPill(_ tag: String, palette p: GenesisPalette) -> some View {
+    private func dynamicTagSectionCard(
+        title: String,
+        subtitle: String,
+        tags: [SourceFilterTagOption],
+        isExpanded: Bool,
+        isNSFWSection: Bool,
+        onToggle: @escaping () -> Void,
+        palette p: GenesisPalette
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Button {
+                withAnimation(.easeInOut(duration: 0.2)) {
+                    onToggle()
+                }
+            } label: {
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(title)
+                            .font(.subheadline.weight(.bold))
+                            .foregroundStyle(isNSFWSection ? Color(hex: "#FF6473") : p.text)
+                        Text(subtitle)
+                            .font(.caption2)
+                            .foregroundStyle(p.textMuted)
+                    }
+                    Spacer()
+                    Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(p.textMuted)
+                }
+            }
+            .buttonStyle(.plain)
+
+            if isExpanded {
+                FlowChipLayout(spacing: 7) {
+                    ForEach(tags) { option in
+                        tagPill(option.name, count: option.count, palette: p)
+                    }
+                }
+            }
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(p.surface, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .strokeBorder(isNSFWSection ? Color(hex: "#D93648").opacity(0.35) : p.cardRim, lineWidth: 1)
+        )
+    }
+
+    private func formatTagCount(_ count: Int) -> String {
+        if count >= 1000 {
+            return String(format: "%.1fk", Double(count) / 1000.0)
+        }
+        return "\(count)"
+    }
+
+    private func tagPill(_ tag: String, count: Int? = nil, palette p: GenesisPalette) -> some View {
         let state = draft.tagState(tag)
         let prefix: String
         let bg: Color
@@ -648,11 +829,13 @@ public struct SearchFilterSheet: View {
             border = Color(hex: "#D93648")
         }
 
+        let displayLabel = count.map { "\(prefix)\(tag) (\(formatTagCount($0)))" } ?? "\(prefix)\(tag)"
+
         return Button {
             Haptics.selection()
             draft.cycleTag(tag)
         } label: {
-            Text(prefix + tag)
+            Text(displayLabel)
                 .font(.caption.weight(state == .none ? .medium : .bold))
                 .foregroundStyle(fg)
                 .padding(.horizontal, 11)

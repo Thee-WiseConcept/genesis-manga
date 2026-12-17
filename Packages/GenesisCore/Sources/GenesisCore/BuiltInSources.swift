@@ -7,8 +7,48 @@ public enum BuiltInSources {
       name: "WeebCentral",
       baseUrl: "https://weebcentral.com",
       language: "EN",
-      version: "2.1.0",
+      version: "2.2.0",
       isNSFW: false,
+
+      getFilters: function() {
+        var html = genesis.httpGet(this.baseUrl + "/search", { "Referer": this.baseUrl + "/" });
+        if (!html) return null;
+        function extractValues(attrName) {
+          var hits = genesis.matchAll(html, 'name="' + attrName + '"[^>]*value="([^"]+)"');
+          var out = [];
+          var seen = {};
+          for (var i = 0; i < hits.length; i++) {
+            var v = genesis.decodeHTML(hits[i][1] || "").trim();
+            if (!v || seen[v.toLowerCase()]) continue;
+            seen[v.toLowerCase()] = true;
+            out.push(v);
+          }
+          return out;
+        }
+        var tags = extractValues("included_tag").sort();
+        var statuses = extractValues("included_status");
+        var types = extractValues("included_type");
+        if (!tags.length) return null;
+        return {
+          statuses: statuses,
+          types: types,
+          supportsDemographics: false,
+          supportsContentRating: true,
+          supportsAuthor: false,
+          supportsYear: false,
+          supportsTagLogic: false,
+          supportsCustomTagInput: true,
+          sections: [
+            {
+              id: "wc-tags",
+              title: "WeebCentral Tags",
+              subtitle: "Live from WeebCentral · tap once = + Include · twice = − Exclude",
+              defaultExpanded: true,
+              tags: tags.map(function(t) { return { name: t, value: t }; })
+            }
+          ]
+        };
+      },
 
       getPopular: function(page, filters) {
         var offset = (Math.max(1, page || 1) - 1) * 24;
@@ -50,14 +90,16 @@ public enum BuiltInSources {
             qs += "&included_type=" + genesis.encodeURIComponent(f.types[i]);
           }
         }
-        if (f.includedTags && f.includedTags.length) {
-          for (var i = 0; i < f.includedTags.length; i++) {
-            qs += "&included_tag=" + genesis.encodeURIComponent(f.includedTags[i]);
+        var incTags = (f.includedTagValues && f.includedTagValues.length) ? f.includedTagValues : f.includedTags;
+        if (incTags && incTags.length) {
+          for (var i = 0; i < incTags.length; i++) {
+            qs += "&included_tag=" + genesis.encodeURIComponent(incTags[i]);
           }
         }
-        if (f.excludedTags && f.excludedTags.length) {
-          for (var i = 0; i < f.excludedTags.length; i++) {
-            qs += "&excluded_tag=" + genesis.encodeURIComponent(f.excludedTags[i]);
+        var excTags = (f.excludedTagValues && f.excludedTagValues.length) ? f.excludedTagValues : f.excludedTags;
+        if (excTags && excTags.length) {
+          for (var i = 0; i < excTags.length; i++) {
+            qs += "&excluded_tag=" + genesis.encodeURIComponent(excTags[i]);
           }
         }
         return qs;
@@ -273,8 +315,37 @@ public enum BuiltInSources {
       name: "MangaKatana",
       baseUrl: "https://mangakatana.com",
       language: "EN",
-      version: "2.1.0",
+      version: "2.2.0",
       isNSFW: false,
+
+      getFilters: function() {
+        var html = genesis.httpGet(this.baseUrl + "/genres", { "Referer": this.baseUrl + "/" });
+        if (!html) return null;
+        var hits = genesis.matchAll(html, 'href="https?://mangakatana\\\\.com/genre/([^"/]+)"[^>]*>([^<]+)</a>');
+        var tags = [];
+        var seen = {};
+        for (var i = 0; i < hits.length; i++) {
+          var slug = (hits[i][1] || "").trim();
+          var label = genesis.decodeHTML(hits[i][2] || "").trim();
+          if (!slug || !label || seen[slug.toLowerCase()]) continue;
+          seen[slug.toLowerCase()] = true;
+          tags.push({ name: label, value: slug });
+        }
+        if (!tags.length) return null;
+        tags.sort(function(a, b) { return a.name.localeCompare(b.name); });
+        return {
+          supportsCustomTagInput: true,
+          sections: [
+            {
+              id: "mk-genres",
+              title: "MangaKatana Genres",
+              subtitle: "Live from MangaKatana",
+              defaultExpanded: true,
+              tags: tags
+            }
+          ]
+        };
+      },
 
       getPopular: function(page) {
         return this._parseList(this.baseUrl + "/manga/page/" + (page || 1));
@@ -381,8 +452,52 @@ public enum BuiltInSources {
       name: "DynastyScans",
       baseUrl: "https://dynasty-scans.com",
       language: "EN",
-      version: "2.1.0",
+      version: "2.2.0",
       isNSFW: false,
+
+      getFilters: function() {
+        var raw = genesis.httpGet(this.baseUrl + "/tags.json", { "Accept": "application/json" });
+        var tags = [];
+        var seen = {};
+        if (raw) {
+          try {
+            var data = JSON.parse(raw);
+            var list = Array.isArray(data) ? data : (data.tags || []);
+            for (var i = 0; i < list.length && tags.length < 150; i++) {
+              var t = list[i];
+              var name = (typeof t === "string") ? t : (t.name || "");
+              var val = (typeof t === "string") ? t : (t.permalink || name);
+              if (!name || seen[name.toLowerCase()]) continue;
+              seen[name.toLowerCase()] = true;
+              tags.push({ name: name, value: val, count: t.count || null });
+            }
+          } catch (e) {}
+        }
+        if (!tags.length) {
+          var html = genesis.httpGet(this.baseUrl + "/tags", { "Referer": this.baseUrl + "/" });
+          var hits = genesis.matchAll(html || "", 'href="/tags/([^"]+)"[^>]*>([^<]+)</a>');
+          for (var j = 0; j < hits.length && tags.length < 150; j++) {
+            var slug = (hits[j][1] || "").trim();
+            var label = genesis.decodeHTML(hits[j][2] || "").trim();
+            if (!slug || !label || seen[slug.toLowerCase()]) continue;
+            seen[slug.toLowerCase()] = true;
+            tags.push({ name: label, value: slug });
+          }
+        }
+        if (!tags.length) return null;
+        return {
+          supportsCustomTagInput: true,
+          sections: [
+            {
+              id: "ds-tags",
+              title: "DynastyScans Tags",
+              subtitle: "Live from DynastyScans",
+              defaultExpanded: true,
+              tags: tags
+            }
+          ]
+        };
+      },
 
       getPopular: function(page) {
         return this.getLatest(page);
@@ -522,7 +637,7 @@ public enum BuiltInSources {
             name: "WeebCentral",
             repoName: "Genesis Built-in JS",
             language: "EN",
-            version: "2.1.0",
+            version: "2.2.0",
             runtime: "GenesisJS",
             baseUrl: "https://weebcentral.com",
             isNSFW: false,
@@ -550,7 +665,7 @@ public enum BuiltInSources {
             name: "MangaKatana",
             repoName: "Genesis Built-in JS",
             language: "EN",
-            version: "2.1.0",
+            version: "2.2.0",
             runtime: "GenesisJS",
             baseUrl: "https://mangakatana.com",
             isNSFW: false,
@@ -564,7 +679,7 @@ public enum BuiltInSources {
             name: "DynastyScans",
             repoName: "Genesis Built-in JS",
             language: "EN",
-            version: "2.1.0",
+            version: "2.2.0",
             runtime: "GenesisJS",
             baseUrl: "https://dynasty-scans.com",
             isNSFW: false,
