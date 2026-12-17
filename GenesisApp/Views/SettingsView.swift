@@ -210,6 +210,37 @@ public struct SettingsView: View {
                         Toggle("Two-Page Spread (Landscape)", isOn: $bindableStore.doublePageInLandscape)
                         Toggle("Volume Button Page Turn", isOn: $bindableStore.volumeKeyNavigation)
                     }
+                    Section("In-App Translation (Experimental)") {
+                        Picker("Default Mode", selection: $bindableStore.readerTranslationMode) {
+                            ForEach(MangaTranslationMode.allCases) { m in
+                                Text(m.displayName).tag(m)
+                            }
+                        }
+                        Picker("Manga Language", selection: $bindableStore.translationSourceLanguage) {
+                            ForEach(MangaSourceLanguage.allCases) { lang in
+                                Text(lang.displayName).tag(lang)
+                            }
+                        }
+                        Picker("Engine", selection: $bindableStore.translationEngine) {
+                            ForEach(MangaTranslationEngine.allCases) { eng in
+                                Text(eng.displayName).tag(eng)
+                            }
+                        }
+                        if store.translationEngine.requiresAPIKey {
+                            SecureField("API Key", text: $bindableStore.translationAPIKey)
+                            if store.translationEngine == .openAICompatible {
+                                TextField("Endpoint (e.g. https://api.openai.com/v1)", text: $bindableStore.translationAPIEndpoint)
+                                    .textInputAutocapitalization(.never)
+                                    .autocorrectionDisabled()
+                            }
+                            TextField("Model (e.g. gemini-2.5-flash or gpt-4o-mini)", text: $bindableStore.translationAPIModel)
+                                .textInputAutocapitalization(.never)
+                                .autocorrectionDisabled()
+                        }
+                        Text("Uses iOS Vision OCR to locate bubbles and either Apple's free on-device Translation or your own AI key.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
 
                 case .library:
                     Section("Default Category on Open") {

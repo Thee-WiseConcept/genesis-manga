@@ -28,6 +28,13 @@ public struct ReaderView: View {
     @State private var caughtUpVariant = Int.random(in: 0..<ASCIIArtScene.allCases.count)
     @State private var volumeObserver = VolumeButtonObserver()
 
+    // In-App Translation State
+    @State private var translatedBubblesByPage: [Int: [TranslatedTextBubble]] = [:]
+    @State private var translatingPages: Set<Int> = []
+    @State private var selectedTranslationBubbleId: String?
+    @State private var translationStatusBanner: String?
+    @State private var appleTranslationBatch: AppleTranslationBatch?
+
     public init(manga: MangaRecord) {
         self.manga = manga
         self._currentPage = State(initialValue: max(1, manga.currentPage))
@@ -173,6 +180,11 @@ public struct ReaderView: View {
             offlineImageURLs = []
             failedPages = []
             cachedPageImages = [:]
+            translatedBubblesByPage = [:]
+            translatingPages = []
+            selectedTranslationBubbleId = nil
+            translationStatusBanner = nil
+            appleTranslationBatch = nil
             if !cbzImagePaths.isEmpty || !store.isLiveManga(manga) {
                 if pendingLandOnLastPage {
                     currentPage = max(1, totalPages)
@@ -180,6 +192,29 @@ public struct ReaderView: View {
                 }
             }
             Task { await loadRemoteChapterIfNeeded() }
+        }
+        .onChange(of: store.readerTranslationMode) { _, newMode in
+            selectedTranslationBubbleId = nil
+            translationStatusBanner = nil
+            if newMode != .off {
+                translatePageIfNeeded(currentPage)
+            }
+        }
+        .onChange(of: store.translationSourceLanguage) { _, _ in
+            translatedBubblesByPage = [:]
+            translatingPages = []
+            selectedTranslationBubbleId = nil
+            if store.readerTranslationMode != .off {
+                translatePageIfNeeded(currentPage)
+            }
+        }
+        .onChange(of: store.translationEngine) { _, _ in
+            translatedBubblesByPage = [:]
+            translatingPages = []
+            selectedTranslationBubbleId = nil
+            if store.readerTranslationMode != .off {
+                translatePageIfNeeded(currentPage)
+            }
         }
         .onChange(of: currentPage) { _, newPage in
             if newPage < 1 {
@@ -206,8 +241,12 @@ public struct ReaderView: View {
                 return
             }
             Haptics.pageTurn()
+            selectedTranslationBubbleId = nil
             preloadCBZNeighbors(around: newPage)
             preloadRemoteNeighbors(around: newPage)
+            if store.readerTranslationMode != .off {
+                translatePageIfNeeded(newPage)
+            }
             store.saveReaderProgress(mangaId: manga.id, chapterNumber: currentChapterNumber, page: newPage, totalPages: totalPages)
         }
         .task(id: "\(store.readerAutoScroll)-\(showSettingsSheet)-\(showModeModal)") {
@@ -225,6 +264,24 @@ public struct ReaderView: View {
         .sheet(item: $webVerificationRequest) { req in
             SourceWebViewSheet(request: req)
         }
+        .modifier(
+            AppleTranslationBridgeModifier(
+                activeBatch: appleTranslationBatch,
+                onComplete: { page, bubbles in
+                    translatedBubblesByPage[page] = bubbles
+                    translatingPages.remove(page)
+                    appleTranslationBatch = nil
+                    if bubbles.isEmpty {
+                        translationStatusBanner = "No text bubbles detected"
+                    }
+                },
+                onError: { page, message in
+                    translatingPages.remove(page)
+                    appleTranslationBatch = nil
+                    translationStatusBanner = message
+                }
+            )
+        )
     }
 
     // MARK: - Swipe / Scroll / Tap Canvas
@@ -305,7 +362,7 @@ public struct ReaderView: View {
                 totalPages: maxPagerPage,
                 isRightToLeft: store.readerMode.isRightToLeft,
                 allowsSwipe: store.readerNavigationMode.allowsSwipe,
-                contentVersion: cachedPageImages.count + (totalPages * 100) + (failedPages.count * 10) + (offlineImageURLs.count * 50) + (isLandscapeSpread ? 4000 : 0) + (isLoadingRemote ? 1000 : 0) + (remoteError != nil ? 2000 : 0),
+                contentVersion: cachedPageImages.count + (totalPages * 100) + (failedPages.count * 10) + (offlineImageURLs.count * 50) + (isLandscapeSpread ? 4000 : 0) + (isLoadingRemote ? 1000 : 0) + (remoteError != nil ? 2000 : 0) + (translatedBubblesByPage.count * 7) + (translatingPages.count * 13) + (abs(store.readerTranslationMode.hashValue) % 50) + (selectedTranslationBubbleId != nil ? 1 : 0),
                 backgroundColor: uiBackgroundColor,
                 onTap: { pt, width in handlePageTap(at: pt, width: width) }
             ) { page in
@@ -432,6 +489,18 @@ public struct ReaderView: View {
             Image(uiImage: uiImg)
                 .resizable()
                 .scaledToFit()
+                .overlay {
+                    if store.readerTranslationMode != .off,
+                       let bubbles = translatedBubblesByPage[pageNumber],
+                       !bubbles.isEmpty {
+                        TranslatedPageOverlayView(
+                            bubbles: bubbles,
+                            mode: store.readerTranslationMode,
+                            palette: store.palette,
+                            selectedBubbleId: $selectedTranslationBubbleId
+                        )
+                    }
+                }
                 .scaleEffect(cropScale)
                 .clipped()
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -522,9 +591,20 @@ public struct ReaderView: View {
                 Text("Ch. \(Int(currentChapterNumber))")
                     .font(.subheadline.weight(.bold).monospacedDigit())
                     .foregroundStyle(.white)
-                Text(store.autoBestScanlation ? "Auto · Best Team" : manga.preferredScanlator)
-                    .font(.caption2)
-                    .foregroundStyle(.white.opacity(0.75))
+                if translatingPages.contains(currentPage) {
+                    Text("Translating page…")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(store.palette.actionText)
+                } else if let banner = translationStatusBanner, store.readerTranslationMode != .off {
+                    Text(banner)
+                        .font(.caption2)
+                        .foregroundStyle(Color.orange)
+                        .lineLimit(1)
+                } else {
+                    Text(store.autoBestScanlation ? "Auto · Best Team" : manga.preferredScanlator)
+                        .font(.caption2)
+                        .foregroundStyle(.white.opacity(0.75))
+                }
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 6)
@@ -601,6 +681,26 @@ public struct ReaderView: View {
                     .accessibilityIdentifier("reader-page-indicator")
 
                 Spacer()
+
+                Button {
+                    cycleTranslationMode()
+                } label: {
+                    let isOn = store.readerTranslationMode != .off
+                    HStack(spacing: 4) {
+                        Image(systemName: isOn ? "character.bubble.fill" : "character.bubble")
+                            .font(.subheadline.weight(.semibold))
+                        if isOn {
+                            Text(store.readerTranslationMode.shortLabel)
+                                .font(.caption2.weight(.bold))
+                        }
+                    }
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, isOn ? 11 : 0)
+                    .frame(minWidth: 40, minHeight: 40)
+                    .background(isOn ? store.palette.action : Color(hex: "#18181E").opacity(0.80), in: Capsule())
+                    .overlay(Capsule().strokeBorder(Color.white.opacity(0.18), lineWidth: 1))
+                }
+                .accessibilityIdentifier("reader-translate-btn")
 
                 Button {
                     withAnimation(.spring(duration: 0.24)) {
@@ -859,6 +959,67 @@ public struct ReaderView: View {
             .tint(store.palette.action)
             .accessibilityIdentifier("reader-volume-toggle")
 
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 14) {
+                    Image(systemName: "character.bubble").frame(width: 22)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("In-App Translation").font(.subheadline.weight(.semibold))
+                        Text("\(store.readerTranslationMode.displayName) · \(store.translationSourceLanguage.displayName)").font(.caption).foregroundStyle(.gray)
+                    }
+                    Spacer()
+                    Button("Cycle") {
+                        cycleTranslationMode()
+                    }
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(Color(hex: "#8B95FF"))
+                }
+                .foregroundStyle(.white)
+
+                HStack(spacing: 8) {
+                    Button {
+                        let all = MangaSourceLanguage.allCases
+                        let idx = all.firstIndex(of: store.translationSourceLanguage) ?? 0
+                        store.translationSourceLanguage = all[(idx + 1) % all.count]
+                        Haptics.selection()
+                    } label: {
+                        Text("Lang: \(store.translationSourceLanguage.displayName)")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5)
+                            .background(Color.white.opacity(0.1), in: Capsule())
+                    }
+
+                    Button {
+                        let all = MangaTranslationEngine.allCases
+                        let idx = all.firstIndex(of: store.translationEngine) ?? 0
+                        store.translationEngine = all[(idx + 1) % all.count]
+                        Haptics.selection()
+                    } label: {
+                        Text(store.translationEngine == .appleOnDevice ? "Apple" : (store.translationEngine == .geminiAPI ? "Gemini" : "OpenAI"))
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5)
+                            .background(Color.white.opacity(0.1), in: Capsule())
+                    }
+
+                    if store.readerTranslationMode != .off {
+                        Button("Re-translate") {
+                            translatedBubblesByPage.removeValue(forKey: currentPage)
+                            translatePageIfNeeded(currentPage, force: true)
+                            withAnimation { showSettingsSheet = false }
+                        }
+                        .font(.caption2.weight(.bold))
+                        .foregroundStyle(store.palette.actionText)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .background(store.palette.actionSoft, in: Capsule())
+                    }
+                }
+                .padding(.leading, 36)
+            }
+
             Button {
                 openChapterWebsite()
             } label: {
@@ -1116,6 +1277,9 @@ public struct ReaderView: View {
         if let data = try? store.archiveReader.extractPageData(entryPath: entryPath, from: URL(fileURLWithPath: path)),
            let img = UIImage(data: data) {
             cachedPageImages[page] = img
+            if store.readerTranslationMode != .off && page == currentPage {
+                translatePageIfNeeded(page)
+            }
         }
     }
 
@@ -1198,6 +1362,9 @@ public struct ReaderView: View {
             let localURL = offlineImageURLs[page - 1]
             if let img = UIImage(contentsOfFile: localURL.path) {
                 cachedPageImages[page] = img
+                if store.readerTranslationMode != .off && page == currentPage {
+                    translatePageIfNeeded(page)
+                }
             } else {
                 failedPages.insert(page)
             }
@@ -1249,11 +1416,79 @@ public struct ReaderView: View {
                 if let img = UIImage(data: data) {
                     cachedPageImages[page] = img
                     failedPages.remove(page)
+                    if store.readerTranslationMode != .off && page == currentPage {
+                        translatePageIfNeeded(page)
+                    }
                 } else {
                     failedPages.insert(page)
                 }
             } catch {
                 failedPages.insert(page)
+            }
+        }
+    }
+
+    private func cycleTranslationMode() {
+        let all = MangaTranslationMode.allCases
+        let idx = all.firstIndex(of: store.readerTranslationMode) ?? 0
+        store.readerTranslationMode = all[(idx + 1) % all.count]
+        Haptics.selection()
+    }
+
+    private func translatePageIfNeeded(_ page: Int, force: Bool = false) {
+        guard store.readerTranslationMode != .off else { return }
+        if !force && (translatedBubblesByPage[page] != nil || translatingPages.contains(page)) {
+            return
+        }
+        guard let image = cachedPageImages[page] else { return }
+
+        translatingPages.insert(page)
+        translationStatusBanner = nil
+
+        let sourceLang = store.translationSourceLanguage
+        let engine = store.translationEngine
+        let apiKey = store.translationAPIKey
+        let endpoint = store.translationAPIEndpoint
+        let model = store.translationAPIModel
+        let rtl = store.readerMode.isRightToLeft
+
+        Task {
+            let detected = await PageOCRService.detectBubbles(
+                in: image,
+                sourceLanguage: sourceLang,
+                isRightToLeft: rtl
+            )
+            guard !detected.isEmpty else {
+                translatedBubblesByPage[page] = []
+                translatingPages.remove(page)
+                translationStatusBanner = "No text detected on page \(page)"
+                return
+            }
+
+            switch engine {
+            case .appleOnDevice:
+                appleTranslationBatch = AppleTranslationBatch(
+                    page: page,
+                    sourceLanguageCode: sourceLang.languageCode,
+                    bubbles: detected
+                )
+
+            case .geminiAPI, .openAICompatible:
+                do {
+                    let translated = try await AIMangaTranslatorClient.translateBubbles(
+                        detected,
+                        sourceLanguage: sourceLang,
+                        engine: engine,
+                        apiKey: apiKey,
+                        endpoint: endpoint,
+                        model: model
+                    )
+                    translatedBubblesByPage[page] = translated
+                } catch {
+                    translatedBubblesByPage[page] = detected
+                    translationStatusBanner = error.localizedDescription
+                }
+                translatingPages.remove(page)
             }
         }
     }

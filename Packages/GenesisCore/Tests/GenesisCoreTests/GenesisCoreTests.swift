@@ -1632,4 +1632,48 @@ struct GenesisCoreTests {
         #expect(komgaSchema?.totalTagCount == 4)
         #expect(komgaSchema?.sections.count == 2)
     }
+
+    @Test("MangaTextBubbleClusterer merges vertical/horizontal lines and filters noise in reading order")
+    func testMangaTextBubbleClustererMergesVerticalAndHorizontalBubbles() {
+        let obs: [OCRTextObservation] = [
+            // Right-hand bubble: two vertical columns close together
+            OCRTextObservation(text: "だよ", bounds: NormalizedRect(x: 0.72, y: 0.14, width: 0.03, height: 0.12), confidence: 0.9),
+            OCRTextObservation(text: "本当", bounds: NormalizedRect(x: 0.77, y: 0.13, width: 0.03, height: 0.12), confidence: 0.92),
+            // Left-hand bubble far away
+            OCRTextObservation(text: "嘘だ", bounds: NormalizedRect(x: 0.15, y: 0.14, width: 0.04, height: 0.11), confidence: 0.88),
+            // Low-confidence noise & single stray punctuation
+            OCRTextObservation(text: "ノイズ", bounds: NormalizedRect(x: 0.50, y: 0.50, width: 0.05, height: 0.05), confidence: 0.12),
+            OCRTextObservation(text: "!", bounds: NormalizedRect(x: 0.52, y: 0.52, width: 0.02, height: 0.04), confidence: 0.95)
+        ]
+
+        let rtlBubbles = MangaTextBubbleClusterer.cluster(observations: obs, isRightToLeft: true)
+        #expect(rtlBubbles.count == 2)
+        #expect(rtlBubbles[0].sourceText == "本当 だよ")
+        #expect(rtlBubbles[1].sourceText == "嘘だ")
+
+        let ltrBubbles = MangaTextBubbleClusterer.cluster(observations: obs, isRightToLeft: false)
+        #expect(ltrBubbles.count == 2)
+        #expect(ltrBubbles[0].sourceText == "嘘だ")
+        #expect(ltrBubbles[1].sourceText == "本当 だよ")
+    }
+
+    @Test("AIMangaTranslatorClient parses plain and markdown-fenced batch JSON responses")
+    func testAIMangaTranslatorJSONParsing() {
+        let plain = "[{\"id\":0,\"translation\":\"For real?!\"},{\"id\":1,\"translation\":\"No way!\"}]"
+        let parsedPlain = AIMangaTranslatorClient.parseBatchResponseJSON(plain, count: 2)
+        #expect(parsedPlain[0] == "For real?!")
+        #expect(parsedPlain[1] == "No way!")
+
+        let fenced = """
+        ```json
+        [
+          {"id": "0", "translation": "Wait up!"},
+          {"id": 1, "english": "Don't go!"}
+        ]
+        ```
+        """
+        let parsedFenced = AIMangaTranslatorClient.parseBatchResponseJSON(fenced, count: 2)
+        #expect(parsedFenced[0] == "Wait up!")
+        #expect(parsedFenced[1] == "Don't go!")
+    }
 }

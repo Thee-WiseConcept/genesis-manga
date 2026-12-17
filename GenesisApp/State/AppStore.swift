@@ -154,6 +154,26 @@ public final class AppStore {
     public var readerCropBorders: Bool = false
     public var readerAutoScroll: Bool = false
 
+    // Experimental In-App Manga Translation
+    public var readerTranslationMode: MangaTranslationMode {
+        didSet { UserDefaults.standard.set(readerTranslationMode.rawValue, forKey: "genesis.translation.mode") }
+    }
+    public var translationEngine: MangaTranslationEngine {
+        didSet { UserDefaults.standard.set(translationEngine.rawValue, forKey: "genesis.translation.engine") }
+    }
+    public var translationSourceLanguage: MangaSourceLanguage {
+        didSet { UserDefaults.standard.set(translationSourceLanguage.rawValue, forKey: "genesis.translation.sourceLang") }
+    }
+    public var translationAPIKey: String {
+        didSet { UserDefaults.standard.set(translationAPIKey, forKey: "genesis.translation.apiKey") }
+    }
+    public var translationAPIEndpoint: String {
+        didSet { UserDefaults.standard.set(translationAPIEndpoint, forKey: "genesis.translation.apiEndpoint") }
+    }
+    public var translationAPIModel: String {
+        didSet { UserDefaults.standard.set(translationAPIModel, forKey: "genesis.translation.apiModel") }
+    }
+
     // Data Snapshot
     public var allManga: [MangaRecord] = []
     public var categories: [CategoryRecord] = []
@@ -323,6 +343,15 @@ public final class AppStore {
         self.webDAVPassword = UserDefaults.standard.string(forKey: "genesis.sync.webdav.pass") ?? ""
         self.cloudAutoSyncOnLaunch = UserDefaults.standard.bool(forKey: "genesis.sync.autoOnLaunch")
         self.lastCloudSyncLabel = UserDefaults.standard.string(forKey: "genesis.sync.lastLabel") ?? ""
+
+        self.readerTranslationMode = MangaTranslationMode(rawValue: UserDefaults.standard.string(forKey: "genesis.translation.mode") ?? "") ?? .off
+        self.translationEngine = MangaTranslationEngine(rawValue: UserDefaults.standard.string(forKey: "genesis.translation.engine") ?? "") ?? .appleOnDevice
+        self.translationSourceLanguage = MangaSourceLanguage(rawValue: UserDefaults.standard.string(forKey: "genesis.translation.sourceLang") ?? "") ?? .japanese
+        self.translationAPIKey = UserDefaults.standard.string(forKey: "genesis.translation.apiKey") ?? ""
+        let savedEndpoint = UserDefaults.standard.string(forKey: "genesis.translation.apiEndpoint") ?? ""
+        self.translationAPIEndpoint = savedEndpoint.isEmpty ? "https://api.openai.com/v1" : savedEndpoint
+        let savedModel = UserDefaults.standard.string(forKey: "genesis.translation.apiModel") ?? ""
+        self.translationAPIModel = savedModel.isEmpty ? "gemini-2.5-flash" : savedModel
 
         loadAll()
 
