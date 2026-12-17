@@ -9,6 +9,7 @@ public struct SettingsView: View {
     @State private var showFileImporter = false
     @State private var showSyncFolderImporter = false
     @State private var showClearConfirm = false
+    @State private var showClearHistoryConfirm = false
     @State private var mergeStrategy: MergeStrategy = .smartMerge
     @State private var resolutions: [String: ConflictChoice] = [:]
     @State private var serverNameInput = ""
@@ -331,9 +332,9 @@ public struct SettingsView: View {
                         }
                         .accessibilityIdentifier("clear-library-btn")
                         Button("Clear Reading History", role: .destructive) {
-                            store.clearReadingHistory()
-                            activeSheet = nil
+                            showClearHistoryConfirm = true
                         }
+                        .accessibilityIdentifier("clear-history-btn")
                         Button("Restore Demo Library") {
                             store.clearAllDataAndReseed(seedDemo: true)
                             activeSheet = nil
@@ -422,9 +423,9 @@ public struct SettingsView: View {
                         }
                         .accessibilityIdentifier("clear-library-btn")
                         Button("Clear Reading History", role: .destructive) {
-                            store.clearReadingHistory()
-                            activeSheet = nil
+                            showClearHistoryConfirm = true
                         }
+                        .accessibilityIdentifier("clear-history-btn")
                         Button("Restore Demo Library") {
                             store.clearAllDataAndReseed(seedDemo: true)
                             activeSheet = nil
@@ -661,6 +662,20 @@ public struct SettingsView: View {
                 Button("Cancel", role: .cancel) {}
             } message: {
                 Text("This removes all saved titles, chapters, categories, and reading history while keeping your installed sources.")
+            }
+            .confirmationDialog(
+                "Clear Reading History?",
+                isPresented: $showClearHistoryConfirm,
+                titleVisibility: .visible
+            ) {
+                Button("Clear History", role: .destructive) {
+                    store.clearReadingHistory()
+                    activeSheet = nil
+                }
+                .accessibilityIdentifier("confirm-clear-history-btn")
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text("This removes your reading streak, session logs, and total reading time. Your saved library, categories, and chapter progress will be kept.")
             }
             .fileImporter(
                 isPresented: $showFileImporter,
