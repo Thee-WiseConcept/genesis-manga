@@ -26,8 +26,13 @@
 	<true/>
 	<key>NSFaceIDUsageDescription</key>
 	<string>Lock Genesis or reveal blurred 18+ titles using Face ID.</string>
+	<key>NSAppTransportSecurity</key>
+	<dict>
+		<key>NSAllowsLocalNetworking</key>
+		<true/>
+	</dict>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>Connect to local Komga, Kavita, or Suwayomi servers on your Wi-Fi network.</string>
+	<string>Connect to local Komga, Kavita, Suwayomi, or AI translation servers (Ollama / LM Studio) on your Wi-Fi network.</string>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>

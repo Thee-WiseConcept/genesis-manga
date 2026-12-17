@@ -996,7 +996,7 @@ public struct ReaderView: View {
                         store.translationEngine = all[(idx + 1) % all.count]
                         Haptics.selection()
                     } label: {
-                        Text(store.translationEngine == .appleOnDevice ? "Apple" : (store.translationEngine == .geminiAPI ? "Gemini" : "OpenAI"))
+                        Text(store.translationEngine.shortLabel)
                             .font(.caption2.weight(.semibold))
                             .foregroundStyle(.white)
                             .padding(.horizontal, 10)
@@ -1473,7 +1473,7 @@ public struct ReaderView: View {
                     bubbles: detected
                 )
 
-            case .geminiAPI, .openAICompatible:
+            case .claudeAPI, .geminiAPI, .openAICompatible:
                 do {
                     let translated = try await AIMangaTranslatorClient.translateBubbles(
                         detected,

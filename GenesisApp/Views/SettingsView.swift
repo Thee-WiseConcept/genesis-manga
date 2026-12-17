@@ -227,20 +227,32 @@ public struct SettingsView: View {
                                 Text(eng.displayName).tag(eng)
                             }
                         }
-                        if store.translationEngine.requiresAPIKey {
-                            SecureField("API Key", text: $bindableStore.translationAPIKey)
+                        if store.translationEngine.usesRemoteConfiguration {
+                            SecureField(
+                                store.translationEngine.requiresAPIKey ? "API Key" : "API Key (Optional for Local PC)",
+                                text: $bindableStore.translationAPIKey
+                            )
                             if store.translationEngine == .openAICompatible {
-                                TextField("Endpoint (e.g. https://api.openai.com/v1)", text: $bindableStore.translationAPIEndpoint)
+                                TextField("Endpoint (e.g. http://192.168.1.50:11434/v1)", text: $bindableStore.translationAPIEndpoint)
                                     .textInputAutocapitalization(.never)
                                     .autocorrectionDisabled()
                             }
-                            TextField("Model (e.g. gemini-2.5-flash or gpt-4o-mini)", text: $bindableStore.translationAPIModel)
-                                .textInputAutocapitalization(.never)
-                                .autocorrectionDisabled()
+                            TextField(
+                                store.translationEngine == .claudeAPI
+                                    ? "Model (e.g. claude-haiku-4-5)"
+                                    : (store.translationEngine == .geminiAPI ? "Model (e.g. gemini-2.5-flash)" : "Model (e.g. qwen2.5:14b or gpt-4o-mini)"),
+                                text: $bindableStore.translationAPIModel
+                            )
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
                         }
-                        Text("Uses iOS Vision OCR to locate bubbles and either Apple's free on-device Translation or your own AI key.")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
+                        Text(
+                            store.translationEngine == .openAICompatible
+                                ? "Uses iOS Vision OCR + OpenAI or local PC server (Ollama :11434/v1, LM Studio :1234/v1)."
+                                : "Uses iOS Vision OCR to locate bubbles and either Apple's free on-device Translation or your own AI key."
+                        )
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                     }
 
                 case .library:

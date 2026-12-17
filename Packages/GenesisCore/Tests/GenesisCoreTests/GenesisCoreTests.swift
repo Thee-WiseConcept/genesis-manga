@@ -1799,4 +1799,27 @@ struct GenesisCoreTests {
         #expect(pgArr.count == 2)
         #expect(pgArr.first?["imageUrl"] as? String == "https://cdn.rawkuma.com/r/renge/68/1.jpg")
     }
+
+    @Test("AIMangaTranslatorClient extracts Anthropic Messages text and checks engine API key defaults")
+    func testAnthropicResponseExtractionAndEngineDefaults() {
+        #expect(MangaTranslationEngine.claudeAPI.defaultModel == "claude-haiku-4-5")
+        #expect(MangaTranslationEngine.claudeAPI.requiresAPIKey == true)
+        #expect(MangaTranslationEngine.openAICompatible.requiresAPIKey == false)
+        #expect(MangaTranslationEngine.openAICompatible.usesRemoteConfiguration == true)
+
+        let anthropicJSON = """
+        {
+          "id": "msg_123",
+          "type": "message",
+          "content": [
+            { "type": "text", "text": "[{\\"id\\":0,\\"translation\\":\\"No way!\\"}]" }
+          ]
+        }
+        """.data(using: .utf8)!
+
+        let extracted = AIMangaTranslatorClient.extractAnthropicText(from: anthropicJSON)
+        #expect(extracted != nil)
+        let parsed = AIMangaTranslatorClient.parseBatchResponseJSON(extracted ?? "", count: 1)
+        #expect(parsed[0] == "No way!")
+    }
 }

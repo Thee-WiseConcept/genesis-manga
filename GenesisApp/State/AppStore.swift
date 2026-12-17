@@ -159,7 +159,14 @@ public final class AppStore {
         didSet { UserDefaults.standard.set(readerTranslationMode.rawValue, forKey: "genesis.translation.mode") }
     }
     public var translationEngine: MangaTranslationEngine {
-        didSet { UserDefaults.standard.set(translationEngine.rawValue, forKey: "genesis.translation.engine") }
+        didSet {
+            UserDefaults.standard.set(translationEngine.rawValue, forKey: "genesis.translation.engine")
+            let trimmed = translationAPIModel.trimmingCharacters(in: .whitespacesAndNewlines)
+            let knownDefaults: Set<String> = ["gemini-2.5-flash", "claude-haiku-4-5", "gpt-4o-mini"]
+            if !translationEngine.defaultModel.isEmpty && (trimmed.isEmpty || knownDefaults.contains(trimmed)) {
+                translationAPIModel = translationEngine.defaultModel
+            }
+        }
     }
     public var translationSourceLanguage: MangaSourceLanguage {
         didSet { UserDefaults.standard.set(translationSourceLanguage.rawValue, forKey: "genesis.translation.sourceLang") }

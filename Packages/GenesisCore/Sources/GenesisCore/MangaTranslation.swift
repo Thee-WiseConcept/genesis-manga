@@ -26,6 +26,7 @@ public enum MangaTranslationMode: String, CaseIterable, Codable, Sendable, Ident
 
 public enum MangaTranslationEngine: String, CaseIterable, Codable, Sendable, Identifiable {
     case appleOnDevice
+    case claudeAPI
     case geminiAPI
     case openAICompatible
 
@@ -34,13 +35,36 @@ public enum MangaTranslationEngine: String, CaseIterable, Codable, Sendable, Ide
     public var displayName: String {
         switch self {
         case .appleOnDevice: "Apple On-Device (Free)"
+        case .claudeAPI: "Claude API (Anthropic)"
         case .geminiAPI: "Gemini API (BYO Key)"
-        case .openAICompatible: "OpenAI-Compatible (BYO Key)"
+        case .openAICompatible: "OpenAI / Local PC (Ollama, LM Studio)"
         }
     }
 
-    public var requiresAPIKey: Bool {
+    public var shortLabel: String {
+        switch self {
+        case .appleOnDevice: "Apple"
+        case .claudeAPI: "Claude"
+        case .geminiAPI: "Gemini"
+        case .openAICompatible: "OpenAI/Local"
+        }
+    }
+
+    public var defaultModel: String {
+        switch self {
+        case .appleOnDevice: ""
+        case .claudeAPI: "claude-haiku-4-5"
+        case .geminiAPI: "gemini-2.5-flash"
+        case .openAICompatible: "gpt-4o-mini"
+        }
+    }
+
+    public var usesRemoteConfiguration: Bool {
         self != .appleOnDevice
+    }
+
+    public var requiresAPIKey: Bool {
+        self == .claudeAPI || self == .geminiAPI
     }
 }
 
@@ -313,7 +337,7 @@ public enum AIMangaTranslatorClient {
     ) async throws -> [TranslatedTextBubble] {
         guard !bubbles.isEmpty else { return [] }
         let trimmedKey = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmedKey.isEmpty else {
+        if engine.requiresAPIKey && trimmedKey.isEmpty {
             throw AIMangaTranslatorError.missingAPIKey
         }
 
@@ -333,6 +357,8 @@ public enum AIMangaTranslatorClient {
 
         let rawModelText: String
         switch engine {
+        case .claudeAPI:
+            rawModelText = try await callAnthropic(prompt: prompt, apiKey: trimmedKey, model: model)
         case .geminiAPI:
             rawModelText = try await callGemini(prompt: prompt, apiKey: trimmedKey, model: model)
         case .openAICompatible:
@@ -441,6 +467,58 @@ public enum AIMangaTranslatorClient {
         return text
     }
 
+    public static func extractAnthropicText(from data: Data) -> String? {
+        guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let content = root["content"] as? [[String: Any]] else {
+            return nil
+        }
+        let texts = content.compactMap { block -> String? in
+            if let type = block["type"] as? String, type != "text" { return nil }
+            return block["text"] as? String
+        }
+        let joined = texts.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+        return joined.isEmpty ? nil : joined
+    }
+
+    private static func callAnthropic(prompt: String, apiKey: String, model: String) async throws -> String {
+        let safeModel = model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? "claude-haiku-4-5"
+            : model.trimmingCharacters(in: .whitespacesAndNewlines)
+        let urlString = "https://api.anthropic.com/v1/messages"
+        guard let url = URL(string: urlString) else {
+            throw AIMangaTranslatorError.invalidEndpoint(urlString)
+        }
+
+        var req = URLRequest(url: url, timeoutInterval: 45)
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "content-type")
+        req.setValue(apiKey, forHTTPHeaderField: "x-api-key")
+        req.setValue("2023-06-01", forHTTPHeaderField: "anthropic-version")
+
+        let body: [String: Any] = [
+            "model": safeModel,
+            "max_tokens": 2048,
+            "temperature": 0.25,
+            "system": "Respond only with a JSON array of translated manga bubbles.",
+            "messages": [
+                ["role": "user", "content": prompt]
+            ]
+        ]
+        req.httpBody = try JSONSerialization.data(withJSONObject: body)
+
+        let (data, resp) = try await URLSession.shared.data(for: req)
+        let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+        guard (200...299).contains(code) else {
+            let errText = String(data: data, encoding: .utf8) ?? ""
+            throw AIMangaTranslatorError.httpError(code, errText)
+        }
+
+        guard let text = extractAnthropicText(from: data) else {
+            throw AIMangaTranslatorError.unexpectedResponse("Claude returned no text content.")
+        }
+        return text
+    }
+
     private static func callOpenAICompatible(
         prompt: String,
         apiKey: String,
@@ -462,7 +540,9 @@ public enum AIMangaTranslatorClient {
         var req = URLRequest(url: url, timeoutInterval: 45)
         req.httpMethod = "POST"
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        req.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
+        if !apiKey.isEmpty {
+            req.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
+        }
 
         let body: [String: Any] = [
             "model": resolvedModel,
