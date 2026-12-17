@@ -377,6 +377,7 @@ public struct JavaScriptSourceProvider: MangaSourceProvider, Sendable {
                 "sortBy": query.filters.sortBy.rawValue,
                 "includeNSFW": query.includeNSFW,
                 "statuses": Array(query.filters.statuses),
+                "demographics": query.filters.demographics.map(\.displayName),
                 "types": query.filters.types.map(\.displayName),
                 "includedTags": Array(query.filters.includedTags),
                 "excludedTags": Array(query.filters.excludedTags),
@@ -806,6 +807,12 @@ public struct MangaDexSourceProvider: MangaSourceProvider, Sendable {
             items.append(URLQueryItem(name: "status[]", value: st.lowercased()))
         }
 
+        if !filters.demographics.isEmpty {
+            for demo in filters.demographics.sorted(by: { $0.rawValue < $1.rawValue }) {
+                items.append(URLQueryItem(name: "publicationDemographic[]", value: demo.rawValue))
+            }
+        }
+
         if !filters.types.isEmpty {
             var langs: Set<String> = []
             for t in filters.types {
@@ -970,6 +977,15 @@ public struct MangaDexSourceProvider: MangaSourceProvider, Sendable {
 
             var genres: [String] = []
             var themes: [String] = []
+            if let demoRaw = attrs["publicationDemographic"] as? String {
+                let cleanDemo = demoRaw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                if !cleanDemo.isEmpty && cleanDemo != "none" {
+                    let capDemo = cleanDemo.prefix(1).uppercased() + cleanDemo.dropFirst()
+                    if !genres.contains(where: { $0.caseInsensitiveCompare(capDemo) == .orderedSame }) {
+                        genres.append(capDemo)
+                    }
+                }
+            }
             if let tags = attrs["tags"] as? [[String: Any]] {
                 for tag in tags {
                     if let tAttrs = tag["attributes"] as? [String: Any],

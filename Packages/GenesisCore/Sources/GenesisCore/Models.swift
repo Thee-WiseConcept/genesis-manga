@@ -665,9 +665,30 @@ public enum ContentRatingOption: String, CaseIterable, Codable, Sendable, Identi
     }
 }
 
+public enum PublicationDemographic: String, CaseIterable, Codable, Sendable, Identifiable {
+    case shounen
+    case shoujo
+    case seinen
+    case josei
+    case none
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .shounen: "Shounen"
+        case .shoujo: "Shoujo"
+        case .seinen: "Seinen"
+        case .josei: "Josei"
+        case .none: "None"
+        }
+    }
+}
+
 public struct SearchFilterState: Codable, Hashable, Sendable {
     public var sortBy: SearchSortOption
     public var statuses: Set<String>
+    public var demographics: Set<PublicationDemographic>
     public var types: Set<MangaTypeOption>
     public var contentRatings: Set<ContentRatingOption>
     public var includedTags: Set<String>
@@ -682,6 +703,7 @@ public struct SearchFilterState: Codable, Hashable, Sendable {
     public init(
         sortBy: SearchSortOption = .popular,
         statuses: Set<String> = [],
+        demographics: Set<PublicationDemographic> = [],
         types: Set<MangaTypeOption> = [],
         contentRatings: Set<ContentRatingOption> = [],
         includedTags: Set<String> = [],
@@ -695,6 +717,7 @@ public struct SearchFilterState: Codable, Hashable, Sendable {
     ) {
         self.sortBy = sortBy
         self.statuses = statuses
+        self.demographics = demographics
         self.types = types
         self.contentRatings = contentRatings
         self.includedTags = includedTags
@@ -742,6 +765,7 @@ public struct SearchFilterState: Codable, Hashable, Sendable {
         var count = 0
         if sortBy != .popular { count += 1 }
         count += statuses.count
+        count += demographics.count
         count += types.count
         count += contentRatings.count
         count += includedTags.count
@@ -778,6 +802,19 @@ public struct SearchFilterState: Codable, Hashable, Sendable {
             }
         }
 
+        let combinedTags = Set((manga.genres + manga.themes).map { $0.lowercased() })
+
+        if !demographics.isEmpty {
+            let knownDemographics: Set<String> = ["shounen", "shoujo", "seinen", "josei"]
+            let mangaDemos = combinedTags.intersection(knownDemographics)
+            if enforceUnknownMetadata || !mangaDemos.isEmpty {
+                let wanted = Set(demographics.map(\.rawValue))
+                if !(wanted.contains("none") && mangaDemos.isEmpty) && mangaDemos.isDisjoint(with: wanted) {
+                    return false
+                }
+            }
+        }
+
         let authorQuery = authorOrArtist.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         if !authorQuery.isEmpty {
             let lowerAuthor = manga.author.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -788,8 +825,6 @@ public struct SearchFilterState: Codable, Hashable, Sendable {
                 }
             }
         }
-
-        let combinedTags = Set((manga.genres + manga.themes).map { $0.lowercased() })
 
         if !types.isEmpty {
             let haystack = (manga.genres + manga.themes + [manga.title, manga.synopsis])
@@ -849,28 +884,45 @@ public struct SearchFilterState: Codable, Hashable, Sendable {
 public enum SearchFilterCatalog: Sendable {
     public static let statuses: [String] = ["Ongoing", "Completed", "Hiatus", "Cancelled"]
 
+    public static let formatTags: [String] = [
+        "4-Koma", "Adaptation", "Anthology", "Award Winning", "Doujinshi",
+        "Fan Colored", "Full Color", "Long Strip", "Official Colored",
+        "Oneshot", "Self-Published", "User Created", "Web Comic"
+    ]
+
     public static let genres: [String] = [
-        "Action", "Adventure", "Comedy", "Crime", "Dark Fantasy",
-        "Drama", "Fantasy", "Historical", "Horror", "Isekai",
-        "Josei", "Martial Arts", "Mecha", "Medical", "Mystery",
+        "Action", "Adventure", "Boys' Love", "Comedy", "Crime",
+        "Drama", "Fantasy", "Girls' Love", "Historical", "Horror",
+        "Isekai", "Magical Girls", "Mecha", "Medical", "Mystery",
         "Philosophical", "Psychological", "Romance", "Sci-Fi",
-        "Seinen", "Shoujo", "Shounen", "Slice of Life", "Sports",
-        "Superhero", "Thriller", "Tragedy", "Wuxia"
+        "Slice of Life", "Sports", "Superhero", "Thriller",
+        "Tragedy", "Wuxia"
     ]
 
     public static let themes: [String] = [
-        "Aliens", "Animals", "Cooking", "Cozy", "Cyberpunk",
-        "Delinquents", "Demons", "Ghosts", "Harem", "Knights",
-        "Mafia", "Magic", "Maritime", "Military", "Monsters",
-        "Music", "Ninja", "Noir", "Office Workers", "Post-Apocalyptic",
-        "Reincarnation", "Samurai", "School Life", "Supernatural",
-        "Survival", "Time Travel", "Vampires", "Video Games",
-        "Villainess", "Zombies"
+        "Aliens", "Animals", "Cooking", "Crossdressing", "Delinquents",
+        "Demons", "Genderswap", "Ghosts", "Gyaru", "Harem", "Mafia",
+        "Magic", "Martial Arts", "Military", "Monster Girls", "Monsters",
+        "Music", "Ninja", "Office Workers", "Police", "Post-Apocalyptic",
+        "Reincarnation", "Reverse Harem", "Samurai", "School Life",
+        "Supernatural", "Survival", "Time Travel", "Traditional Games",
+        "Vampires", "Video Games", "Villainess", "Virtual Reality",
+        "Zombies"
+    ]
+
+    public static let contentWarningTags: [String] = [
+        "Gore", "Sexual Violence"
     ]
 
     public static let nsfwTags: [String] = [
-        "Ecchi", "Erotica", "Gore", "Smut", "Adult",
-        "Doujinshi", "Sexual Violence", "Boys' Love", "Girls' Love"
+        "Ecchi", "Erotica", "Smut", "Adult", "Hentai", "Uncensored",
+        "Vanilla", "Yaoi", "Yuri", "Sole Female", "Sole Male", "Group",
+        "Threesome", "Big Breasts", "Small Breasts", "Milf", "Femdom",
+        "Netorare", "Cheating", "Romance 18+", "Maid", "Bunny Girl",
+        "Elf", "Succubus", "Demon Girl", "Swimsuit", "Lingerie",
+        "Stockings", "Glasses", "Tomboy", "Dark Skin", "Office Lady",
+        "Nurse", "Ahegao", "Exhibitionism", "Voyeurism", "Tankoubon",
+        "Artist CG", "Mosaic Censorship"
     ]
 
     public struct SourceFilterCapabilities: Sendable {

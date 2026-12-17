@@ -967,9 +967,21 @@ public struct BrowseView: View {
                         triggerLiveFetchIfNeeded()
                     }
                 }
+                ForEach(Array(store.browseFilters.demographics).sorted(by: { $0.rawValue < $1.rawValue }), id: \.id) { demo in
+                    removableFilterChip(label: demo.displayName, isDanger: false, palette: p) {
+                        store.browseFilters.demographics.remove(demo)
+                        triggerLiveFetchIfNeeded()
+                    }
+                }
                 ForEach(Array(store.browseFilters.types), id: \.id) { tp in
                     removableFilterChip(label: tp.displayName, isDanger: false, palette: p) {
                         store.browseFilters.types.remove(tp)
+                        triggerLiveFetchIfNeeded()
+                    }
+                }
+                ForEach(Array(store.browseFilters.contentRatings).sorted(by: { $0.rawValue < $1.rawValue }), id: \.id) { rating in
+                    removableFilterChip(label: rating.displayName, isDanger: rating.isNSFW, palette: p) {
+                        store.browseFilters.contentRatings.remove(rating)
                         triggerLiveFetchIfNeeded()
                     }
                 }

@@ -13,6 +13,8 @@ public struct SearchFilterSheet: View {
     @State private var yearToText: String
     @State private var tagFilterQuery = ""
     @State private var showThemesExpanded = true
+    @State private var showFormatExpanded = false
+    @State private var showNSFWExpanded = true
 
     public init(activeSource: SourceConfigRecord?, onApply: @escaping () -> Void) {
         self.activeSource = activeSource
@@ -44,6 +46,22 @@ public struct SearchFilterSheet: View {
         return SearchFilterCatalog.nsfwTags.filter { $0.lowercased().contains(q) }
     }
 
+    private var filteredFormatTags: [String] {
+        let q = tagFilterQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if q.isEmpty { return SearchFilterCatalog.formatTags }
+        return SearchFilterCatalog.formatTags.filter { $0.lowercased().contains(q) }
+    }
+
+    private var filteredContentWarnings: [String] {
+        let q = tagFilterQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if q.isEmpty { return SearchFilterCatalog.contentWarningTags }
+        return SearchFilterCatalog.contentWarningTags.filter { $0.lowercased().contains(q) }
+    }
+
+    private var hasQuery: Bool {
+        !tagFilterQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
     public var body: some View {
         let p = store.palette
         let caps = SearchFilterCatalog.capabilities(for: activeSource)
@@ -60,20 +78,55 @@ public struct SearchFilterSheet: View {
                         contentRatingAndDateCard(palette: p)
                         authorAndYearCard(palette: p)
                         tagsMatchModeCard(palette: p)
-                        tagSectionCard(
-                            title: "Genres",
-                            subtitle: "Tap once to Include (+), twice to Exclude (−)",
-                            tags: filteredGenres,
-                            isNSFWSection: false,
-                            palette: p
-                        )
-                        themesSectionCard(palette: p)
-                        if allowNSFW {
+                        if !hasQuery || !filteredGenres.isEmpty {
                             tagSectionCard(
-                                title: "18+ / Adult Tags",
-                                subtitle: "Visible because 18+ filter is enabled",
+                                title: "Genres",
+                                subtitle: "Tap once to Include (+), twice to Exclude (−)",
+                                tags: filteredGenres,
+                                isNSFWSection: false,
+                                palette: p
+                            )
+                        }
+                        if !hasQuery || !filteredThemes.isEmpty {
+                            collapsibleTagSectionCard(
+                                title: "Themes (\(filteredThemes.count))",
+                                subtitle: "Tap once = + Include · Tap twice = − Exclude",
+                                tags: filteredThemes,
+                                isExpanded: hasQuery || showThemesExpanded,
+                                isNSFWSection: false,
+                                onToggle: { showThemesExpanded.toggle() },
+                                palette: p
+                            )
+                        }
+                        if !hasQuery || !filteredFormatTags.isEmpty {
+                            let hasActiveFormatTag = SearchFilterCatalog.formatTags.contains { draft.tagState($0) != .none }
+                            collapsibleTagSectionCard(
+                                title: "Format (\(filteredFormatTags.count))",
+                                subtitle: "MangaDex format tags · tap to Include/Exclude",
+                                tags: filteredFormatTags,
+                                isExpanded: hasQuery || showFormatExpanded || hasActiveFormatTag,
+                                isNSFWSection: false,
+                                onToggle: { showFormatExpanded.toggle() },
+                                palette: p
+                            )
+                        }
+                        if !hasQuery || !filteredContentWarnings.isEmpty {
+                            tagSectionCard(
+                                title: "Content Warnings",
+                                subtitle: "Tap once to Include (+), twice to Exclude (−)",
+                                tags: filteredContentWarnings,
+                                isNSFWSection: false,
+                                palette: p
+                            )
+                        }
+                        if allowNSFW && (!hasQuery || !filteredNSFWTags.isEmpty) {
+                            collapsibleTagSectionCard(
+                                title: "18+ / Adult Tags (\(filteredNSFWTags.count))",
+                                subtitle: "HentaiFox-style adult tags · visible while 18+ mode is enabled",
                                 tags: filteredNSFWTags,
+                                isExpanded: hasQuery || showNSFWExpanded,
                                 isNSFWSection: true,
+                                onToggle: { showNSFWExpanded.toggle() },
                                 palette: p
                             )
                             .accessibilityIdentifier("filter-nsfw-section")
@@ -193,6 +246,36 @@ public struct SearchFilterSheet: View {
                                 }
                             } label: {
                                 Text(st)
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(selected ? p.onAction : p.text)
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 7)
+                                    .background(selected ? p.action : p.surface2, in: Capsule())
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+
+                Divider().overlay(p.cardRim)
+
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("MAGAZINE DEMOGRAPHIC")
+                        .font(.caption2.weight(.bold))
+                        .tracking(0.6)
+                        .foregroundStyle(p.textMuted)
+                    FlowChipLayout(spacing: 8) {
+                        ForEach(PublicationDemographic.allCases) { demo in
+                            let selected = draft.demographics.contains(demo)
+                            Button {
+                                Haptics.selection()
+                                if selected {
+                                    draft.demographics.remove(demo)
+                                } else {
+                                    draft.demographics.insert(demo)
+                                }
+                            } label: {
+                                Text(demo.displayName)
                                     .font(.caption.weight(.semibold))
                                     .foregroundStyle(selected ? p.onAction : p.text)
                                     .padding(.horizontal, 12)
@@ -394,7 +477,7 @@ public struct SearchFilterSheet: View {
                     Image(systemName: "magnifyingglass")
                         .font(.caption)
                         .foregroundStyle(p.textMuted)
-                    TextField("Search genres, themes, or tags...", text: $tagFilterQuery)
+                    TextField("Search genres, themes, formats, or tags...", text: $tagFilterQuery)
                         .font(.subheadline)
                         .foregroundStyle(p.text)
                         .autocorrectionDisabled()
@@ -491,34 +574,42 @@ public struct SearchFilterSheet: View {
         }
     }
 
-    private func themesSectionCard(palette p: GenesisPalette) -> some View {
+    private func collapsibleTagSectionCard(
+        title: String,
+        subtitle: String,
+        tags: [String],
+        isExpanded: Bool,
+        isNSFWSection: Bool,
+        onToggle: @escaping () -> Void,
+        palette p: GenesisPalette
+    ) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             Button {
                 withAnimation(.easeInOut(duration: 0.2)) {
-                    showThemesExpanded.toggle()
+                    onToggle()
                 }
             } label: {
                 HStack {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("Themes (\(filteredThemes.count))")
+                        Text(title)
                             .font(.subheadline.weight(.bold))
-                            .foregroundStyle(p.text)
-                        Text("Tap once = + Include · Tap twice = − Exclude")
+                            .foregroundStyle(isNSFWSection ? Color(hex: "#FF6473") : p.text)
+                        Text(subtitle)
                             .font(.caption2)
                             .foregroundStyle(p.textMuted)
                     }
                     Spacer()
-                    Image(systemName: showThemesExpanded ? "chevron.up" : "chevron.down")
+                    Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
                         .font(.caption.weight(.bold))
                         .foregroundStyle(p.textMuted)
                 }
             }
             .buttonStyle(.plain)
 
-            if showThemesExpanded {
+            if isExpanded {
                 FlowChipLayout(spacing: 7) {
-                    ForEach(filteredThemes, id: \.self) { theme in
-                        tagPill(theme, palette: p)
+                    ForEach(tags, id: \.self) { tag in
+                        tagPill(tag, palette: p)
                     }
                 }
             }
@@ -528,7 +619,7 @@ public struct SearchFilterSheet: View {
         .background(p.surface, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .strokeBorder(p.cardRim, lineWidth: 1)
+                .strokeBorder(isNSFWSection ? Color(hex: "#D93648").opacity(0.35) : p.cardRim, lineWidth: 1)
         )
     }
 

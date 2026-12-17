@@ -1388,8 +1388,19 @@ struct GenesisCoreTests {
         #expect(preservedKey == "k-123")
     }
 
-    @Test("SearchFilterState handles 3-state tag cycling, AND/OR matching, author, status, and NSFW sanitization")
+    @Test("SearchFilterState handles 3-state tag cycling, AND/OR matching, demographics, MangaDex groups, and NSFW sanitization")
     func testSearchFilterStateToggleAndMatching() {
+        #expect(SearchFilterCatalog.genres.contains("Boys' Love") == true)
+        #expect(SearchFilterCatalog.genres.contains("Girls' Love") == true)
+        #expect(SearchFilterCatalog.nsfwTags.contains("Boys' Love") == false)
+        #expect(SearchFilterCatalog.nsfwTags.contains("Girls' Love") == false)
+        #expect(SearchFilterCatalog.nsfwTags.contains("Doujinshi") == false)
+        #expect(SearchFilterCatalog.formatTags.contains("Doujinshi") == true)
+
+        let regularTagSet = Set((SearchFilterCatalog.genres + SearchFilterCatalog.themes + SearchFilterCatalog.formatTags + SearchFilterCatalog.contentWarningTags).map { $0.lowercased() })
+        let nsfwTagSet = Set(SearchFilterCatalog.nsfwTags.map { $0.lowercased() })
+        #expect(regularTagSet.isDisjoint(with: nsfwTagSet) == true)
+
         var state = SearchFilterState()
         let initialDefault = state.isDefault
         #expect(initialDefault == true)
@@ -1406,10 +1417,11 @@ struct GenesisCoreTests {
         let afterThirdTap = state.tagState("Action")
         #expect(afterThirdTap == .none)
 
-        state.includedTags = ["Dark Fantasy", "Romance"]
+        state.includedTags = ["Fantasy", "Romance"]
         state.includedTagsMode = .and
         state.excludedTags = ["Horror"]
         state.statuses = ["Ongoing"]
+        state.demographics = [.seinen]
         state.authorOrArtist = "Morikawa"
         state.contentRatings = [.safe, .pornographic]
 
@@ -1420,8 +1432,8 @@ struct GenesisCoreTests {
             url: "u",
             title: "Ashen Crown",
             author: "K. Morikawa",
-            genresCSV: "Dark Fantasy, Action",
-            themesCSV: "Knights",
+            genresCSV: "Fantasy, Action, Seinen",
+            themesCSV: "Supernatural",
             status: "Ongoing",
             isNSFW: false
         )
@@ -1433,26 +1445,41 @@ struct GenesisCoreTests {
         let orMatch = state.matches(manga: sample, allowNSFW: true, enforceUnknownMetadata: true)
         #expect(orMatch == true)
 
+        state.demographics = [.shoujo]
+        let wrongDemoMatch = state.matches(manga: sample, allowNSFW: true, enforceUnknownMetadata: true)
+        #expect(wrongDemoMatch == false)
+        state.demographics = [.seinen]
+
         state.excludedTags = ["Action"]
         let excludedMatch = state.matches(manga: sample, allowNSFW: true, enforceUnknownMetadata: true)
         #expect(excludedMatch == false)
 
+        state.includedTags.insert("Boys' Love")
+        state.includedTags.insert("Girls' Love")
         state.includedTags.insert("Erotica")
+        state.includedTags.insert("Uncensored")
         state.sanitizeForNSFW(allowed: false)
         let hasPornographicAfterSanitize = state.contentRatings.contains(.pornographic)
         let hasEroticaAfterSanitize = state.includedTags.contains("Erotica")
+        let hasUncensoredAfterSanitize = state.includedTags.contains("Uncensored")
+        let keepsBLAfterSanitize = state.includedTags.contains("Boys' Love")
+        let keepsGLAfterSanitize = state.includedTags.contains("Girls' Love")
         #expect(hasPornographicAfterSanitize == false)
         #expect(hasEroticaAfterSanitize == false)
+        #expect(hasUncensoredAfterSanitize == false)
+        #expect(keepsBLAfterSanitize == true)
+        #expect(keepsGLAfterSanitize == true)
     }
 
-    @Test("MangaDexSourceProvider encodes tags, AND/OR modes, language, status, rating, author, year, and sort")
+    @Test("MangaDexSourceProvider encodes tags, demographics, AND/OR modes, language, status, rating, author, year, and sort")
     func testMangaDexFilterQueryItemBuilder() {
         var filters = SearchFilterState()
         filters.sortBy = .rating
         filters.statuses = ["Completed"]
+        filters.demographics = [.seinen]
         filters.types = [.manhwa]
         filters.contentRatings = [.safe, .suggestive]
-        filters.includedTags = ["Action", "Isekai"]
+        filters.includedTags = ["Action", "Isekai", "Boys' Love", "4-Koma"]
         filters.excludedTags = ["Harem"]
         filters.includedTagsMode = .and
         filters.excludedTagsMode = .or
@@ -1470,6 +1497,8 @@ struct GenesisCoreTests {
         let tagMap: [String: String] = [
             "action": "tag-action-uuid",
             "isekai": "tag-isekai-uuid",
+            "boys' love": "tag-bl-uuid",
+            "4-koma": "tag-4koma-uuid",
             "harem": "tag-harem-uuid"
         ]
         let items = MangaDexSourceProvider.buildFeedQueryItems(
@@ -1481,18 +1510,24 @@ struct GenesisCoreTests {
         let hasOrderRating = items.contains(URLQueryItem(name: "order[rating]", value: "desc"))
         let hasLangKo = items.contains(URLQueryItem(name: "originalLanguage[]", value: "ko"))
         let hasStatusCompleted = items.contains(URLQueryItem(name: "status[]", value: "completed"))
+        let hasDemoSeinen = items.contains(URLQueryItem(name: "publicationDemographic[]", value: "seinen"))
         let hasIncludeMode = items.contains(URLQueryItem(name: "includedTagsMode", value: "AND"))
         let hasExcludeMode = items.contains(URLQueryItem(name: "excludedTagsMode", value: "OR"))
         let hasActionTag = items.contains(URLQueryItem(name: "includedTags[]", value: "tag-action-uuid"))
+        let hasBLTag = items.contains(URLQueryItem(name: "includedTags[]", value: "tag-bl-uuid"))
+        let has4KomaTag = items.contains(URLQueryItem(name: "includedTags[]", value: "tag-4koma-uuid"))
         let hasHaremExcluded = items.contains(URLQueryItem(name: "excludedTags[]", value: "tag-harem-uuid"))
         let hasAuthor = items.contains(URLQueryItem(name: "authors[]", value: "author-chugong-uuid"))
         let hasYear = items.contains(URLQueryItem(name: "year", value: "2018"))
         #expect(hasOrderRating == true)
         #expect(hasLangKo == true)
         #expect(hasStatusCompleted == true)
+        #expect(hasDemoSeinen == true)
         #expect(hasIncludeMode == true)
         #expect(hasExcludeMode == true)
         #expect(hasActionTag == true)
+        #expect(hasBLTag == true)
+        #expect(has4KomaTag == true)
         #expect(hasHaremExcluded == true)
         #expect(hasAuthor == true)
         #expect(hasYear == true)
