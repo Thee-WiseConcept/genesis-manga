@@ -485,8 +485,8 @@ struct GenesisCoreTests {
     @Test("BuiltInSources catalog, v3 migration, and in-place source update")
     func testBuiltInSourcesAndInPlaceUpdate() async throws {
         let engine = SourceEngine()
-        #expect(BuiltInSources.all.count == 5)
-        let expectedIds = ["src-mangadex", "src-weebcentral", "src-mangapill", "src-mangakatana", "src-dynastyscans"]
+        #expect(BuiltInSources.all.count == 6)
+        let expectedIds = ["src-mangadex", "src-weebcentral", "src-mangapill", "src-mangakatana", "src-dynastyscans", "src-rawkuma"]
         for id in expectedIds {
             let src = BuiltInSources.all.first(where: { $0.id == id })
             #expect(src != nil)
@@ -499,7 +499,7 @@ struct GenesisCoreTests {
         let db = try DatabaseManager.inMemory()
         try db.seedDemoDataIfEmpty()
         let seededSources = try db.fetchSources()
-        #expect(seededSources.count == 5)
+        #expect(seededSources.count == 6)
 
         // Simulate an older WeebCentral version in DB and verify checkForUpdates + applyUpdates
         try db.updateSourceInPlace(id: "src-weebcentral", version: "1.0.0", scriptBody: "// old script")
@@ -507,12 +507,12 @@ struct GenesisCoreTests {
         let candidates = await engine.checkForUpdates(sources: outdatedList)
         let wcUpdate = candidates.first(where: { $0.sourceId == "src-weebcentral" })
         #expect(wcUpdate != nil)
-        #expect(wcUpdate?.latestVersion == "2.2.0")
+        #expect(wcUpdate?.latestVersion == "2.3.0")
 
         let updatedCount = try engine.applyUpdates(candidates, into: db)
         #expect(updatedCount >= 1)
         let refreshed = try db.fetchSources().first(where: { $0.id == "src-weebcentral" })
-        #expect(refreshed?.version == "2.2.0")
+        #expect(refreshed?.version == "2.3.0")
         #expect(refreshed?.scriptBody == BuiltInSources.weebCentralJS)
     }
 
@@ -874,7 +874,9 @@ struct GenesisCoreTests {
         #expect(migratedManga?.readChapters == 5)
         let sources = try upgraded.fetchSources()
         let wc = sources.first(where: { $0.id == "src-weebcentral" })
-        #expect(wc?.version == "2.2.0")
+        let rk = sources.first(where: { $0.id == "src-rawkuma" })
+        #expect(wc?.version == "2.3.0")
+        #expect(rk?.language == "JA")
     }
 
     @Test("Manga migration transfers progress, categories, and tracker links")
@@ -1675,5 +1677,126 @@ struct GenesisCoreTests {
         let parsedFenced = AIMangaTranslatorClient.parseBatchResponseJSON(fenced, count: 2)
         #expect(parsedFenced[0] == "Wait up!")
         #expect(parsedFenced[1] == "Don't go!")
+    }
+
+    @Test("MangaRecord searchSubtitle formats chapter count, lastChapterNumber, or status cleanly without 0 ch")
+    func testMangaRecordSearchSubtitleDisplay() {
+        let withLoadedChapters = MangaRecord(
+            id: "s1",
+            sourceId: "src-mangadex",
+            sourceName: "MangaDex",
+            url: "u",
+            title: "T1",
+            status: "Ongoing",
+            totalChapters: 42
+        )
+        #expect(withLoadedChapters.searchSubtitle == "MangaDex · 42 ch")
+
+        let withLastChapterOnly = MangaRecord(
+            id: "s2",
+            sourceId: "src-rawkuma",
+            sourceName: "RawKuma (JP)",
+            url: "u",
+            title: "T2",
+            status: "Ongoing",
+            totalChapters: 0,
+            lastChapterNumber: 68
+        )
+        #expect(withLastChapterOnly.searchSubtitle == "RawKuma (JP) · Ch. 68")
+
+        let withDecimalChapter = MangaRecord(
+            id: "s3",
+            sourceId: "src-mangakatana",
+            sourceName: "MangaKatana",
+            url: "u",
+            title: "T3",
+            status: "Ongoing",
+            totalChapters: 0,
+            lastChapterNumber: 12.5
+        )
+        #expect(withDecimalChapter.searchSubtitle == "MangaKatana · Ch. 12.5")
+
+        let withStatusFallback = MangaRecord(
+            id: "s4",
+            sourceId: "src-weebcentral",
+            sourceName: "WeebCentral",
+            url: "u",
+            title: "T4",
+            status: "Completed",
+            totalChapters: 0,
+            lastChapterNumber: nil
+        )
+        #expect(withStatusFallback.searchSubtitle == "WeebCentral · Completed")
+        #expect(withStatusFallback.searchSubtitle.contains("0 ch") == false)
+    }
+
+    @Test("BuiltInSources.rawKumaJS parses Japanese manga search cards, chapter_list AJAX, and chapter pages")
+    func testRawKumaJavaScriptParsing() {
+        let ctx = JSContext()!
+        let bridge = JSValue(newObjectIn: ctx)!
+
+        let matchAll: @convention(block) (String, String) -> [[String]] = { text, pattern in
+            guard let regex = try? NSRegularExpression(pattern: pattern, options: [.dotMatchesLineSeparators]) else {
+                return []
+            }
+            let ns = text as NSString
+            return regex.matches(in: text, range: NSRange(location: 0, length: ns.length)).map { match in
+                (0..<match.numberOfRanges).map { idx in
+                    let r = match.range(at: idx)
+                    return r.location == NSNotFound ? "" : ns.substring(with: r)
+                }
+            }
+        }
+        let decodeHTML: @convention(block) (String) -> String = { $0.replacingOccurrences(of: "&amp;", with: "&") }
+        let encodeComp: @convention(block) (String) -> String = { $0.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? $0 }
+
+        let searchHTML = """
+        <div><div class="flex rounded-lg overflow-hidden h-46 group-data-[mode=vertical]:hidden"><a href="https://rawkuma.net/manga/renge-to-naruto/"><img alt="Renge to Naruto!" src="https://rawkuma.net/wp-content/uploads/2025/09/i492216.jpg"></a><div><span>Chapter 68</span><span class="bg-accent text-xs">Ongoing</span></div></div></div>
+        """
+        let seriesHTML = """
+        <html><body><div hx-get="https://rawkuma.net/wp-admin/admin-ajax.php?manga_id=443655&page=1&action=chapter_list"></div></body></html>
+        """
+        let chaptersHTML = """
+        <div id="chapter-list"><div data-chapter-number="68"><a href="https://rawkuma.net/manga/renge-to-naruto/chapter-68.443663/">Ch 68</a></div></div>
+        """
+        let pageHTML = """
+        <section class="mx-auto"><section class="w-full" data-image-data="1"><img src="https://cdn.rawkuma.com/r/renge/68/1.jpg" /><img src="https://cdn.rawkuma.com/r/renge/68/2.jpg" /></section></section>
+        """
+
+        let httpPost: @convention(block) (String, String, [String: String]?) -> String = { url, body, _ in
+            url.contains("admin-ajax.php") && body.contains("advanced_search") ? searchHTML : ""
+        }
+        let httpGet: @convention(block) (String, [String: String]?) -> String = { url, _ in
+            if url.contains("action=chapter_list") {
+                return url.contains("page=1") ? chaptersHTML : ""
+            }
+            if url.contains("chapter-68") {
+                return pageHTML
+            }
+            return seriesHTML
+        }
+
+        bridge.setObject(matchAll, forKeyedSubscript: "matchAll" as NSString)
+        bridge.setObject(decodeHTML, forKeyedSubscript: "decodeHTML" as NSString)
+        bridge.setObject(encodeComp, forKeyedSubscript: "encodeURIComponent" as NSString)
+        bridge.setObject(httpPost, forKeyedSubscript: "httpPost" as NSString)
+        bridge.setObject(httpGet, forKeyedSubscript: "httpGet" as NSString)
+        ctx.setObject(bridge, forKeyedSubscript: "genesis" as NSString)
+
+        ctx.evaluateScript(BuiltInSources.rawKumaJS)
+        let sourceObj = ctx.objectForKeyedSubscript("source")!
+
+        let feedArr = sourceObj.invokeMethod("search", withArguments: ["renge", 1, [:]])?.toObject() as? [[String: Any]] ?? []
+        #expect(feedArr.count == 1)
+        #expect(feedArr.first?["title"] as? String == "Renge to Naruto!")
+        #expect((feedArr.first?["lastChapter"] as? NSNumber)?.doubleValue == 68.0)
+
+        let chArr = sourceObj.invokeMethod("getChapters", withArguments: ["https://rawkuma.net/manga/renge-to-naruto/", "renge-to-naruto"])?.toObject() as? [[String: Any]] ?? []
+        #expect(chArr.count == 1)
+        #expect((chArr.first?["chapterNumber"] as? NSNumber)?.doubleValue == 68.0)
+
+        let pgArr = sourceObj.invokeMethod("getPages", withArguments: ["https://rawkuma.net/manga/renge-to-naruto/chapter-68.443663/", "ch68"])?.toObject() as? [[String: Any]] ?? []
+        #expect(pgArr.count == 2)
+        #expect(pgArr.first?["imageUrl"] as? String == "https://cdn.rawkuma.com/r/renge/68/1.jpg")
     }
 }
