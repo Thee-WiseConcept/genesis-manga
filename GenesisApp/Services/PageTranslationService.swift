@@ -35,7 +35,7 @@ public enum PageOCRService {
         guard let cgImage = image.cgImage else { return [] }
         let langCode = sourceLanguage.visionCode
 
-        return await Task.detached(priority: .userInitiated) {
+        return await Task.detached(priority: .userInitiated) { () -> [TranslatedTextBubble] in
             let request = VNRecognizeTextRequest()
             request.recognitionLevel = .accurate
             request.usesLanguageCorrection = true
@@ -48,11 +48,11 @@ public enum PageOCRService {
                 return []
             }
 
-            let observations: [OCRTextObservation] = (request.results ?? []).compactMap { result in
+            let observations: [OCRTextObservation] = (request.results ?? []).compactMap { result -> OCRTextObservation? in
                 guard let candidate = result.topCandidates(1).first else { return nil }
                 let box = result.boundingBox
                 // Vision boundingBox uses bottom-left origin; flip Y to top-left origin.
-                let rect = NormalizedRect(
+                let rect = GenesisCore.NormalizedRect(
                     x: box.origin.x,
                     y: 1.0 - box.origin.y - box.height,
                     width: box.width,
@@ -89,7 +89,7 @@ public enum PageBackgroundSampler {
         public let textHex: String
     }
 
-    public static func classifyBackground(in cgImage: CGImage, rect: NormalizedRect) -> Style {
+    public static func classifyBackground(in cgImage: CGImage, rect: GenesisCore.NormalizedRect) -> Style {
         let imgW = Double(cgImage.width)
         let imgH = Double(cgImage.height)
         guard imgW > 4, imgH > 4 else {
