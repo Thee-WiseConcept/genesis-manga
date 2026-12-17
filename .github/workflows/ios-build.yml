@@ -59,7 +59,7 @@ jobs:
         with:
           name: Genesis-unsigned-ipa
           path: build/Genesis-unsigned.ipa
-          retention-days: 30
+          retention-days: 3
 
       - name: Capture Real iOS Simulator Screenshots
         run: |
@@ -116,4 +116,4 @@ jobs:
         with:
           name: Genesis-sim-screenshots
           path: build/sim-screenshots
-          retention-days: 14
+          retention-days: 3
